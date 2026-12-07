@@ -1,1 +1,0 @@
-# kubsu-func-project
