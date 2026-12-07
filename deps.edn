@@ -1,0 +1,4 @@
+{:paths ["src" "resources"]
+ :aliases
+ {:test {:extra-paths ["test"]
+         :main-opts ["-e" "(require 'expedition.server-test) (let [r (clojure.test/run-tests 'expedition.server-test)] (System/exit (+ (:fail r) (:error r))))"]}}}
