@@ -1,13 +1,19 @@
 (ns expedition.server
   (:import
-   [java.io IOException]
+   [java.io ByteArrayOutputStream IOException]
    [java.net InetAddress ServerSocket Socket SocketException]
+   [java.nio ByteBuffer]
+   [java.nio.charset CodingErrorAction StandardCharsets]
+   [java.util.concurrent LinkedBlockingQueue]
    [java.util.concurrent ExecutorService Executors ThreadFactory]))
 
 (def default-port 7777)
+(def max-line-bytes 4096)
 
 (defonce ^:private server-state
   (atom nil))
+
+(def ^:private stop-sending (Object.))
 
 (defn- daemon-thread-factory
   []
@@ -25,27 +31,185 @@
       (.close socket)
       (catch IOException _))))
 
+(defn- close-client!
+  [client]
+  (.offer ^LinkedBlockingQueue (:outbox client) stop-sending)
+  (close-socket! (:socket client)))
+
+(defn- enqueue-batch!
+  [client lines]
+  (when (and (seq lines)
+             (not (.isClosed ^Socket (:socket client))))
+    (let [sent (promise)]
+      (when (.offer ^LinkedBlockingQueue (:outbox client)
+                    {:lines (vec lines) :sent sent})
+        sent))))
+
+(defn- send-final-batch!
+  [client lines]
+  (when-let [sent (enqueue-batch! client lines)]
+    (deref sent 2000 nil)))
+
+(defn- send-loop!
+  [client]
+  (let [^Socket socket (:socket client)
+        ^LinkedBlockingQueue outbox (:outbox client)]
+    (try
+      (with-open [output (.getOutputStream socket)]
+        (loop []
+          (when-not (.isClosed socket)
+            (let [batch (.take outbox)]
+              (when-not (identical? stop-sending batch)
+                (doseq [line (:lines batch)]
+                  (.write output (.getBytes ^String line StandardCharsets/UTF_8))
+                  (.write output (int \newline)))
+                (.flush output)
+                (deliver (:sent batch) true)
+                (recur))))))
+      (catch InterruptedException _
+        (.interrupt (Thread/currentThread)))
+      (catch IOException e
+        (when-not (.isClosed socket)
+          (binding [*out* *err*]
+            (println "expedition.server: client write error:" (.getMessage e))))))))
+
+(defn- decode-line
+  [^bytes bytes length]
+  (let [decoder (doto (.newDecoder StandardCharsets/UTF_8)
+                  (.onMalformedInput CodingErrorAction/REPORT)
+                  (.onUnmappableCharacter CodingErrorAction/REPORT))]
+    (.toString (.decode decoder (ByteBuffer/wrap bytes 0 length)))))
+
+(defn- read-line-utf8
+  "Reads one LF-delimited UTF-8 line, rejecting malformed or oversized input."
+  [^Socket socket]
+  (let [input (.getInputStream socket)
+        bytes (ByteArrayOutputStream.)]
+    (loop []
+      (let [byte (.read input)]
+        (cond
+          (= byte -1)
+          (when (pos? (.size bytes))
+            (decode-line (.toByteArray bytes) (.size bytes)))
+
+          (= byte 10)
+          (let [line-bytes (.toByteArray bytes)
+                length (alength line-bytes)
+                content-length (if (and (pos? length)
+                                        (= 13 (bit-and 0xff (aget line-bytes (dec length)))))
+                                 (dec length)
+                                 length)]
+            (decode-line line-bytes content-length))
+
+          :else
+          (do
+            (.write bytes byte)
+            (when (> (.size bytes) max-line-bytes)
+              (throw (ex-info "TCP input line exceeds 4096 bytes"
+                              {:type ::line-too-long})))
+            (recur)))))))
+
 (defn- remove-connection!
   [descriptor connection-id]
   (swap! (:connections descriptor) dissoc connection-id))
 
 (defn- add-connection!
-  [descriptor connection-id ^Socket socket]
-  (swap! (:connections descriptor) assoc connection-id socket))
+  [descriptor connection-id client]
+  (swap! (:connections descriptor) assoc connection-id client))
+
+(defn- valid-player-name?
+  [name]
+  (let [^String name name
+        length (.codePointCount name 0 (.length name))]
+    (and (<= 1 length 24)
+         (not-any? (fn [code-point]
+                     (or (= code-point (int \|))
+                         (Character/isWhitespace (int code-point))
+                         (Character/isSpaceChar (int code-point))
+                         (Character/isISOControl (int code-point))))
+                   (.toArray (.codePoints name))))))
+
+(defn- game-api
+  [descriptor]
+  (or (:game-api descriptor)
+      {:join-player (requiring-resolve 'expedition.game/join-player)
+       :handle-command (requiring-resolve 'expedition.game/handle-command)
+       :leave-player (requiring-resolve 'expedition.game/leave-player)}))
+
+(defn- deliver-result!
+  [descriptor result]
+  (let [deliveries (:deliveries result)]
+    (when-not (sequential? deliveries)
+      (throw (ex-info "Game API result must contain sequential :deliveries"
+                      {:result result})))
+    (doseq [{:keys [recipients line] :as delivery} deliveries]
+      (when-not (and (sequential? recipients)
+                     (every? string? recipients)
+                     (string? line)
+                     (not (re-find #"[\r\n]" line)))
+        (throw (ex-info "Game API returned an invalid delivery"
+                        {:delivery delivery}))))
+    (doseq [[player-id client] @(:player-clients descriptor)]
+      (let [lines (keep (fn [{:keys [recipients line]}]
+                          (when (some #{player-id} recipients)
+                            line))
+                        deliveries)]
+        (enqueue-batch! client lines)))))
+
+(defn- disconnect-player!
+  [descriptor client]
+  (when-let [player-id @(:player-id client)]
+    (swap! (:player-clients descriptor) dissoc player-id)
+    (try
+      (deliver-result! descriptor
+                       ((:leave-player (game-api descriptor)) player-id))
+      (catch Exception e
+        (binding [*out* *err*]
+          (println "expedition.server: leave-player failed:" (.getMessage e)))))))
+
+(defn- handle-game-client!
+  [descriptor client]
+  (let [socket (:socket client)
+        first-line (read-line-utf8 socket)]
+    (when-not first-line
+      (throw (ex-info "Client disconnected before sending its name" {})))
+    (if-not (.startsWith ^String first-line "имя ")
+      (send-final-batch! client ["ошибка|Ожидается имя <имя>"])
+      (let [name (subs first-line 4)]
+        (if-not (valid-player-name? name)
+          (send-final-batch! client ["ошибка|Некорректное имя"])
+          (let [api (game-api descriptor)
+                result ((:join-player api) name)]
+            (if-let [error-line (:error-line result)]
+              (send-final-batch! client [error-line])
+              (let [player-id (:player-id result)]
+                (when-not (and (string? player-id) (seq player-id))
+                  (throw (ex-info "Game API join result must contain :player-id"
+                                  {:result result})))
+                (reset! (:player-id client) player-id)
+                (swap! (:player-clients descriptor) assoc player-id client)
+                (deliver-result! descriptor result)
+                (loop []
+                  (when-let [line (read-line-utf8 socket)]
+                    (deliver-result!
+                     descriptor
+                     ((:handle-command api) player-id line))
+                    (recur)))))))))))
 
 (defn- run-client!
-  [descriptor connection-id ^Socket socket client-handler]
+  [descriptor connection-id client client-handler]
   (try
     (if client-handler
-      (client-handler socket)
-      (close-socket! socket))
+      (client-handler (:socket client))
+      (handle-game-client! descriptor client))
     (catch Exception e
-      (if (.isClosed socket)
+      (if (.isClosed ^Socket (:socket client))
         nil
         (binding [*out* *err*]
           (println "expedition.server: client handler error:" (.getMessage e)))))
     (finally
-      (close-socket! socket)
+      (disconnect-player! descriptor client)
+      (close-client! client)
       (remove-connection! descriptor connection-id))))
 
 (defn- accept-loop!
@@ -56,13 +220,17 @@
     (while (and (not (.isClosed server-socket)) (not (.isShutdown executor)))
       (try
         (let [socket (.accept server-socket)
-              connection-id (java.util.UUID/randomUUID)]
+              connection-id (java.util.UUID/randomUUID)
+              client {:socket socket
+                      :outbox (LinkedBlockingQueue.)
+                      :player-id (atom nil)}]
           (if (.isShutdown executor)
-            (close-socket! socket)
+            (close-client! client)
             (do
-              (add-connection! descriptor connection-id socket)
+              (add-connection! descriptor connection-id client)
+              (.execute executor #(send-loop! client))
               (.execute executor
-                        #(run-client! descriptor connection-id socket client-handler)))))
+                        #(run-client! descriptor connection-id client client-handler)))))
         (catch SocketException _
           (when (and (not (.isClosed server-socket))
                      (not (.isShutdown executor)))
@@ -79,7 +247,8 @@
   Options:
   - :host          bind address, default \"0.0.0.0\"
   - :backlog       TCP accept backlog, default 50
-  - :client-handler function called with each accepted java.net.Socket"
+  - :client-handler optional function called with each accepted java.net.Socket
+  - :game-api optional map of :join-player, :handle-command, and :leave-player functions"
   ([]
    (start-server default-port {}))
   ([port]
@@ -95,13 +264,16 @@
          descriptor {:server-socket server-socket
                      :executor executor
                      :connections (atom {})
+                     :player-clients (atom {})
                      :client-handler client-handler
+                     :game-api (:game-api options)
                      :port (.getLocalPort server-socket)
                      :host host
                      :accept-thread nil}
          accept-future (future (accept-loop! descriptor))]
-     (reset! server-state descriptor)
-     (assoc descriptor :accept-thread accept-future))))
+     (let [server (assoc descriptor :accept-thread accept-future)]
+       (reset! server-state server)
+       server))))
 
 (defn stop-server
   "Stops the server and closes every active client connection."
@@ -116,9 +288,10 @@
          (try
            (.close server-socket)
            (catch IOException _)))
-       (doseq [[_ ^Socket socket] @(:connections server)]
-         (close-socket! socket))
+       (doseq [[_ client] @(:connections server)]
+         (close-client! client))
        (reset! (:connections server) {})
+       (reset! (:player-clients server) {})
        (when-not (.isShutdown executor)
          (.shutdownNow executor))
        (when (future? accept-thread)
