@@ -1,6 +1,7 @@
 :- module(bot_net,
           [ connect_bot/4,
             send_line/2,
+            send_command/2,
             receive_line/2,
             close_bot/1
           ]).
@@ -8,6 +9,7 @@
 :- use_module(library(error)).
 :- use_module(library(readutil)).
 :- use_module(library(socket)).
+:- use_module(bot_dcg, [serialize_command/2]).
 
 connect_bot(Host0, Port, Name0, bot_connection(Socket, Input, Output)) :-
     host_atom(Host0, Host),
@@ -76,6 +78,10 @@ send_line(bot_connection(_, _, Output), Line0) :-
     text_string(Line0, Line),
     format(Output, '~s~n', [Line]),
     flush_output(Output).
+
+send_command(Connection, Command) :-
+    serialize_command(Command, Lines),
+    maplist(send_line(Connection), Lines).
 
 receive_line(bot_connection(_, Input, _), Line) :-
     read_line_to_string(Input, Line).

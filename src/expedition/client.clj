@@ -87,15 +87,11 @@
                     (str "expedition-send-" (Integer/toHexString (.hashCode key)))
                     (fn []
                       (cond
-                        @chat-mode
+                        (or @chat-mode
+                            (pos? (.length (.getBuffer reader))))
                         (if (= 1 (count key))
                           (.write (.getBuffer reader) (int (first key)))
                           (.callWidget reader (get arrow-edit-widgets key)))
-
-                        (pos? (.length (.getBuffer reader)))
-                        (when (= 1 (count key))
-                          (.write (.getBuffer reader) (int (first key))))
-
                         :else
                         (send-line! output command))
                       true))]
