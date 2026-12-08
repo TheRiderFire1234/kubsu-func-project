@@ -1,4 +1,5 @@
-(ns expedition.game)
+(ns expedition.game
+  (:require [clojure.string :as str])) ;; <- Добавили :require от нейросети
 
 ;; 1. Глобальное состояние (STM)
 (def game-state
@@ -24,33 +25,34 @@
                    "east"  {:x (inc x) :y y}
                    current-pos)]
      
-     ;; Проверяем, не стена ли там
      (if (is-wall? (:x new-pos) (:y new-pos))
-       ;; Если стена - возвращаем ошибку
        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Там стена, нельзя пройти!"}]}
-       
-       ;; Если проходимо - двигаем и возвращаем успех
        (do
          (alter game-state update-in [:players player-id] merge new-pos)
          {:deliveries [{:recipients [player-id] 
                         :line (str "ответ|ок|Вы переместились на " (:x new-pos) "," (:y new-pos))}]})))))
 
-;; 4. Обработка команд
-(defn handle-command [player-id raw-line]
-  (case raw-line
-    "w" (move-player player-id "north")
-    "s" (move-player player-id "south")
-    "a" (move-player player-id "west")
-    "d" (move-player player-id "east")
-    {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]}))
+;; 4. Функция парсинга команд (Код от нейросети)
+(defn parse-command [raw-line]
+  (str/trim raw-line))
 
-;; 5. Подключение игрока
+;; 5. Обработка команд (используем parse-command)
+(defn handle-command [player-id raw-line]
+  (let [cmd (parse-command raw-line)] ;; Очищаем строку от пробелов
+    (case cmd
+      "w" (move-player player-id "north")
+      "s" (move-player player-id "south")
+      "a" (move-player player-id "west")
+      "d" (move-player player-id "east")
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
+
+;; 6. Подключение игрока
 (defn join-player [name]
   (let [player-id (str "player-" (rand-int 1000))]
     (dosync
      (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10}))
     {:deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))
 
-;; 6. Отключение игрока (Заглушка)
+;; 7. Отключение игрока
 (defn leave-player [player-id]
   {:deliveries []})
