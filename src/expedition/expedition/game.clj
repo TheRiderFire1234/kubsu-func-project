@@ -33,7 +33,13 @@
          (Math/abs (- y1 y2))) 
       4))
 
-;; 6. Функция движения
+;; 6. Форматирование одной клетки (ВОТ ОНА!)
+(defn format-vision-cell [x y]
+  (if (is-blocked? x y)
+    (str "видимая_клетка|" x "|" y "|стена|стена")
+    (str "видимая_клетка|" x "|" y "|проходима|луг")))
+
+;; 7. Функция движения
 (defn move-player [player-id direction]
   (dosync
    (let [current-pos (get-in @game-state [:players player-id])
@@ -53,19 +59,28 @@
          {:deliveries [{:recipients [player-id] 
                         :line (str "ответ|ок|Вы переместились на " (:x new-pos) "," (:y new-pos))}]})))))
 
-;; 7. Парсинг команд
+;; 8. Парсинг команд
 (defn parse-command [raw-line]
   (str/trim raw-line))
 
+;; 9. Получение координат
 (defn get-player-pos [player-id]
   (get-in @game-state [:players player-id]))
 
-(defn format-vision-cell [x y]
-  (if (is-blocked? x y)
-    (str "видимая_клетка|" x "|" y "|стена|стена")
-    (str "видимая_клетка|" x "|" y "|проходима|луг")))
+;; 10. Сборка обзора
+(defn format-vision [player-id]
+  (let [player-pos (get-player-pos player-id)
+        x (:x player-pos)
+        y (:y player-pos)
+        cells (for [dx (range -4 5)
+                    dy (range -4 5)
+                    :when (in-vision? x y (+ x dx) (+ y dy))]
+                (format-vision-cell (+ x dx) (+ y dy)))]
+    (str "обзор|начало\n"
+         (clojure.string/join "\n" cells)
+         "\nобзор|конец")))
 
-;; 8. Обработка команд
+;; 11. Обработка команд
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
     (case cmd
@@ -75,13 +90,13 @@
       "d" (move-player player-id "east")
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
 
-;; 9. Подключение игрока
+;; 12. Подключение игрока
 (defn join-player [name]
   (let [player-id (str "player-" (rand-int 1000))]
     (dosync
      (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10}))
     {:deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))
 
-;; 10. Отключение
+;; 13. Отключение
 (defn leave-player [player-id]
   {:deliveries []})
