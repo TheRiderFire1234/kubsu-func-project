@@ -1,4 +1,6 @@
 {:paths ["src" "resources"]
+ :deps {org.jline/jline {:mvn/version "3.25.1"}}
  :aliases
  {:test {:extra-paths ["test"]
-         :main-opts ["-e" "(require 'expedition.server-test) (let [r (clojure.test/run-tests 'expedition.server-test)] (System/exit (+ (:fail r) (:error r))))"]}}}
+         :main-opts ["-e" "(require 'expedition.server-test 'expedition.client-test) (let [r (clojure.test/run-tests 'expedition.server-test 'expedition.client-test)] (System/exit (+ (:fail r) (:error r))))"]}
+  :client {:main-opts ["-m" "expedition.client"]}}}
