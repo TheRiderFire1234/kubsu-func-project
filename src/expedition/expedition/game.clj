@@ -57,6 +57,9 @@
 (defn parse-command [raw-line]
   (str/trim raw-line))
 
+(defn get-player-pos [player-id]
+  (get-in @game-state [:players player-id]))
+  
 ;; 8. Обработка команд
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
