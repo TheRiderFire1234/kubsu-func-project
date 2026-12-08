@@ -59,7 +59,12 @@
 
 (defn get-player-pos [player-id]
   (get-in @game-state [:players player-id]))
-  
+
+(defn format-vision-cell [x y]
+  (if (is-blocked? x y)
+    (str "видимая_клетка|" x "|" y "|стена|стена")
+    (str "видимая_клетка|" x "|" y "|проходима|луг")))
+
 ;; 8. Обработка команд
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
