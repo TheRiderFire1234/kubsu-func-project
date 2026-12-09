@@ -7,3 +7,6 @@ exit
 (require '[expedition.game :as g] :reload)
 (g/move-player "player1" "east")
 (g/format-vision "player1")
+exit
+(require '[expedition.game :as g] :reload)
+@g/game-state

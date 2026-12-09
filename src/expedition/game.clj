@@ -5,8 +5,11 @@
 (def game-state
   (ref {:map {}
         :players {"player1" {:x 1 :y 1 :hp 10}} 
-        :enemies {}
-        :items {}}))
+        ;; Добавили врага (охранника)
+        :enemies {"north_guard" {:x 5 :y 6 :hp 6}}
+        ;; Добавили предметы (пистолет и патроны)
+        :items [{:type "pistol" :x 3 :y 3}
+                {:type "ammo" :x 3 :y 3 :count 6}]}))
 
 ;; 2. Проверка на границы
 (defn is-wall? [x y]
