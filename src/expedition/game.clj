@@ -10,7 +10,7 @@
 
 ;; 2. Проверка на границы
 (defn is-wall? [x y]
-  (or (= x 0) (= x 29) (= y 0) (= y 29)))
+  (or (<= x 0) (>= x 29) (<= y 0) (>= y 29)))
 
 ;; 3. Внутренние стены
 (defn is-internal-wall? [x y]
@@ -74,7 +74,10 @@
         y (:y player-pos)
         cells (for [dx (range -4 5)
                     dy (range -4 5)
-                    :when (in-vision? x y (+ x dx) (+ y dy))]
+                    ;; Добавили проверку, что клетка не выходит за края карты!
+                    :when (and (<= 0 (+ x dx) 29) 
+                               (<= 0 (+ y dy) 29)
+                               (in-vision? x y (+ x dx) (+ y dy)))]
                 (format-vision-cell (+ x dx) (+ y dy)))]
     (str "обзор|начало\n"
          (clojure.string/join "\n" cells)
