@@ -82,13 +82,21 @@
 
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
-    (case cmd
-      "w" (move-player player-id "north")
-      "s" (move-player player-id "south")
-      "a" (move-player player-id "west")
-      "d" (move-player player-id "east")
-      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
+    (cond
+      ;; Если команда начинается с "ударь "
+      (str/starts-with? cmd "ударь ")
+      (let [enemy-id (str/trim (subs cmd 6))] ;; Отрезаем слово "ударь " (6 символов)
+        (attack-enemy player-id enemy-id))
 
+      ;; Движение
+      (= cmd "w") (move-player player-id "north")
+      (= cmd "s") (move-player player-id "south")
+      (= cmd "a") (move-player player-id "west")
+      (= cmd "d") (move-player player-id "east")
+
+      ;; Неизвестная команда
+      :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
+      
 ;; 9. Сборка обзора
 (defn format-vision [player-id]
   (let [player-pos (get-player-pos player-id)
