@@ -10,3 +10,8 @@ exit
 exit
 (require '[expedition.game :as g] :reload)
 @g/game-state
+(require '[expedition.game :as g] :reload)
+(g/attack-enemy "player1" "north_guard")
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 5 :hp 10}))
+(g/attack-enemy "player1" "north_guard")
+(get-in @g/game-state [:enemies "north_guard" :hp])
