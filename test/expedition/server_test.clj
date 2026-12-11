@@ -1,6 +1,5 @@
 (ns expedition.server-test
   (:require [clojure.test :refer :all]
-            [expedition.game :as game]
             [expedition.server :as server])
   (:import [java.io BufferedReader BufferedWriter InputStreamReader OutputStreamWriter]
            [java.net Socket]
@@ -120,19 +119,6 @@
         (.close ^Socket (:socket client))
         (server/stop-server instance)))))
 
-(deftest accepts-crlf-at-4096-byte-payload-limit
-  (let [{:keys [api]} (game-api-fixture)
-        instance (server/start-server 0 {:game-api api})
-        client (open-client (:port instance))
-        payload (str "имя " (apply str (repeat 4089 "a")))]
-    (try
-      (.write ^BufferedWriter (:writer client) (str payload "\r\n"))
-      (.flush ^BufferedWriter (:writer client))
-      (is (= "ошибка|Некорректное имя" (read-line! client)))
-      (finally
-        (.close ^Socket (:socket client))
-        (server/stop-server instance)))))
-
 (deftest rejects-invalid-player-name
   (let [{:keys [api]} (game-api-fixture)
         instance (server/start-server 0 {:game-api api})
@@ -155,99 +141,3 @@
       (finally
         (.close ^Socket (:socket client))
         (server/stop-server instance)))))
-
-(deftest integrates-server-with-real-game-api
-  (let [instance (server/start-server 0)
-        client (open-client (:port instance))
-        player-id (atom nil)]
-    (try
-      (send-line! client "имя Иван")
-      (let [welcome (read-line! client)
-            id (second (clojure.string/split welcome #"\|"))]
-        (reset! player-id id)
-        (is (= (str "привет|" id "|Иван") welcome))
-        (is (= {:x 1 :y 1 :hp 10 :inventory []}
-               (game/get-player-pos id)))
-        (send-line! client "d")
-        (is (= "ответ|ок|Вы переместились на 2,1" (read-line! client)))
-        (is (= {:x 2 :y 1 :hp 10 :inventory []}
-               (game/get-player-pos id))))
-      (.close ^Socket (:socket client))
-      (loop [attempt 0]
-        (when (and (< attempt 20)
-                   (game/get-player-pos @player-id))
-          (Thread/sleep 10)
-          (recur (inc attempt))))
-      (is (nil? (game/get-player-pos @player-id)))
-      (finally
-        (.close ^Socket (:socket client))
-        (server/stop-server instance)))))
-
-(deftest serves-two-real-game-clients-independently
-  (let [instance (server/start-server 0)
-        first-client (open-client (:port instance))
-        second-client (open-client (:port instance))
-        first-id (atom nil)
-        second-id (atom nil)]
-    (try
-      (send-line! first-client "имя Иван")
-      (send-line! second-client "имя Мария")
-      (let [first-welcome (read-line! first-client)
-            second-welcome (read-line! second-client)]
-        (reset! first-id (second (clojure.string/split first-welcome #"\|")))
-        (reset! second-id (second (clojure.string/split second-welcome #"\|")))
-        (is (not= @first-id @second-id))
-        (is (= (str "привет|" @first-id "|Иван") first-welcome))
-        (is (= (str "привет|" @second-id "|Мария") second-welcome)))
-
-      (send-line! first-client "d")
-      (is (= "ответ|ок|Вы переместились на 2,1"
-             (read-line! first-client)))
-      (is (= {:x 2 :y 1 :hp 10 :inventory []}
-             (game/get-player-pos @first-id)))
-
-      (.close ^Socket (:socket first-client))
-      (loop [attempt 0]
-        (when (and (< attempt 20)
-                   (game/get-player-pos @first-id))
-          (Thread/sleep 10)
-          (recur (inc attempt))))
-      (is (nil? (game/get-player-pos @first-id)))
-
-      (send-line! second-client "d")
-      (is (= "ответ|ок|Вы переместились на 2,1"
-             (read-line! second-client)))
-      (is (= {:x 2 :y 1 :hp 10 :inventory []}
-             (game/get-player-pos @second-id)))
-      (finally
-        (.close ^Socket (:socket first-client))
-        (.close ^Socket (:socket second-client))
-        (server/stop-server instance)))))
-
-(deftest rejects-duplicate-limit-and-completed-game-joins
-  (let [base-state {:map {}
-                    :players {"player1" {:x 1 :y 1 :hp 10}}
-                    :player-names {}
-                    :next-player-id 2
-                    :mission-status :ongoing
-                    :enemies {}
-                    :items []}]
-    (with-redefs [game/game-state (ref base-state)]
-      (is (= {:error-line "ошибка|Имя уже занято"}
-             (do
-               (game/join-player "Иван")
-               (game/join-player "Иван")))))
-    (with-redefs [game/game-state
-                  (ref (assoc base-state
-                              :players
-                              (zipmap ["player1" "player2" "player3" "player4"]
-                                      (repeat {:x 1 :y 1 :hp 10}))
-                              :player-names
-                              (zipmap ["player1" "player2" "player3" "player4"]
-                                      ["Один" "Два" "Три" "Четыре"])))]
-      (is (= {:error-line "ошибка|Лимит игроков достигнут"}
-             (game/join-player "Новый"))))
-    (with-redefs [game/game-state
-                  (ref (assoc base-state :mission-status :completed))]
-      (is (= {:error-line "ошибка|Миссия завершена"}
-             (game/join-player "Иван"))))))

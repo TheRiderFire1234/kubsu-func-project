@@ -90,9 +90,6 @@
         (cond
           (= byte -1)
           (when (pos? (.size bytes))
-            (when (> (.size bytes) max-line-bytes)
-              (throw (ex-info "TCP input line exceeds 4096 bytes"
-                              {:type ::line-too-long})))
             (decode-line (.toByteArray bytes) (.size bytes)))
 
           (= byte 10)
@@ -102,16 +99,12 @@
                                         (= 13 (bit-and 0xff (aget line-bytes (dec length)))))
                                  (dec length)
                                  length)]
-            (when (> content-length max-line-bytes)
-              (throw (ex-info "TCP input line exceeds 4096 bytes"
-                              {:type ::line-too-long})))
             (decode-line line-bytes content-length))
 
           :else
           (do
             (.write bytes byte)
-            (when (and (not= byte 13)
-                       (> (.size bytes) max-line-bytes))
+            (when (> (.size bytes) max-line-bytes)
               (throw (ex-info "TCP input line exceeds 4096 bytes"
                               {:type ::line-too-long})))
             (recur)))))))
