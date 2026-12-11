@@ -52,9 +52,19 @@
         dist (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos))]
     (if (> dist 1)
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
-      (do
-        (dosync (alter game-state update-in [:enemies enemy-id :hp] dec))
-        {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]}))))
+      (dosync
+       ;; Сначала просто отнимаем здоровье
+       (alter game-state update-in [:enemies enemy-id :hp] dec)
+       (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
+         (if (<= new-hp 0)
+           ;; Если здоровье упало до 0 или ниже - враг умирает
+           (do
+             (alter game-state update :enemies dissoc enemy-id)
+             (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count 4})
+             {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг побеждён!"}
+                           {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
+           ;; Если враг еще жив
+           {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]}))))))
 
 ;; 7. Движение
 (defn move-player [player-id direction]
@@ -96,7 +106,7 @@
 
       ;; Неизвестная команда
       :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
-      
+
 ;; 9. Сборка обзора
 (defn format-vision [player-id]
   (let [player-pos (get-player-pos player-id)
