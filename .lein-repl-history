@@ -27,3 +27,10 @@ exit
 (g/handle-command "player1" "ударь north_guard")
 (get-in @g/game-state [:enemies "north_guard"])
 (:items @g/game-state)
+exit
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 5 :hp 10 :inventory []}))
+(g/handle-command "player1" "ударь north_guard")
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 6 :hp 10 :inventory []}))
+(g/handle-command "player1" "подними патроны")
+(get-in @g/game-state [:players "player1" :inventory])

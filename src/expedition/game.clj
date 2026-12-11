@@ -1,19 +1,22 @@
 (ns expedition.game
   (:require [clojure.string :as str]))
 
-;; 1. Глобальное состояние (STM)
+;; ==========================================
+;; 1. ГЛОБАЛЬНОЕ СОСТОЯНИЕ (STM)
+;; ==========================================
 (def game-state
   (ref {:map {}
-        :players {"player1" {:x 1 :y 1 :hp 10}} 
+        :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}} 
         :enemies {"north_guard" {:x 5 :y 6 :hp 6}}
         :items [{:type "pistol" :x 3 :y 3}
                 {:type "ammo" :x 3 :y 3 :count 6}]}))
 
-;; 2. Базовые функции для работы с игроком
+;; ==========================================
+;; 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ И ГЕОМЕТРИЯ
+;; ==========================================
 (defn get-player-pos [player-id]
   (get-in @game-state [:players player-id]))
 
-;; 3. Проверка на границы и стены
 (defn is-wall? [x y]
   (or (<= x 0) (>= x 29) (<= y 0) (>= y 29)))
 
@@ -30,7 +33,6 @@
       (is-internal-wall? x y)
       (= [x y] [15 17])))
 
-;; 4. Математика (Видимость и расстояние)
 (defn in-vision? [x1 y1 x2 y2]
   (<= (+ (Math/abs (- x1 x2)) 
          (Math/abs (- y1 y2))) 
@@ -39,13 +41,31 @@
 (defn get-distance [x1 y1 x2 y2]
   (+ (Math/abs (- x1 x2)) (Math/abs (- y1 y2))))
 
-;; 5. Форматирование обзора
+;; ==========================================
+;; 3. ФОРМИРОВАНИЕ ОБЗОРА (ТУМАН ВОЙНЫ)
+;; ==========================================
 (defn format-vision-cell [x y]
   (if (is-blocked? x y)
     (str "видимая_клетка|" x "|" y "|стена|стена")
     (str "видимая_клетка|" x "|" y "|проходима|луг")))
 
-;; 6. Боевая система
+(defn format-vision [player-id]
+  (let [player-pos (get-player-pos player-id)
+        x (:x player-pos)
+        y (:y player-pos)
+        cells (for [dx (range -4 5)
+                    dy (range -4 5)
+                    :when (and (<= 0 (+ x dx) 29) 
+                               (<= 0 (+ y dy) 29)
+                               (in-vision? x y (+ x dx) (+ y dy)))]
+                (format-vision-cell (+ x dx) (+ y dy)))]
+    (str "обзор|начало\n"
+         (clojure.string/join "\n" cells)
+         "\nобзор|конец")))
+
+;; ==========================================
+;; 4. БОЙ И СМЕРТЬ ВРАГОВ
+;; ==========================================
 (defn attack-enemy [player-id enemy-id]
   (let [p-pos (get-player-pos player-id)
         e-pos (get-in @game-state [:enemies enemy-id])
@@ -53,20 +73,19 @@
     (if (> dist 1)
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
       (dosync
-       ;; Сначала просто отнимаем здоровье
        (alter game-state update-in [:enemies enemy-id :hp] dec)
        (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
          (if (<= new-hp 0)
-           ;; Если здоровье упало до 0 или ниже - враг умирает
            (do
              (alter game-state update :enemies dissoc enemy-id)
              (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count 4})
              {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг побеждён!"}
                            {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
-           ;; Если враг еще жив
            {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]}))))))
 
-;; 7. Движение
+;; ==========================================
+;; 5. ДВИЖЕНИЕ И ВЗАИМОДЕЙСТВИЕ
+;; ==========================================
 (defn move-player [player-id direction]
   (dosync
    (let [current-pos (get-player-pos player-id)
@@ -86,16 +105,32 @@
          {:deliveries [{:recipients [player-id] 
                         :line (str "ответ|ок|Вы переместились на " (:x new-pos) "," (:y new-pos))}]})))))
 
-;; 8. Парсинг и обработка команд
+(defn pickup-item [player-id item-type]
+  (let [p-pos (get-player-pos player-id)
+        x (:x p-pos)
+        y (:y p-pos)
+        items (:items @game-state)
+        item (first (filter #(and (= (:type %) item-type) (= (:x %) x) (= (:y %) y)) items))]
+    (if item
+      (do
+        (dosync
+         (alter game-state update :items (fn [lst] (remove #(= % item) lst)))
+         (alter game-state update-in [:players player-id :inventory] (fnil conj []) item-type))
+        {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы подобрали " item-type)}]})
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
+
+;; ==========================================
+;; 6. ОБРАБОТКА КОМАНД (API)
+;; ==========================================
 (defn parse-command [raw-line]
   (str/trim raw-line))
 
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
     (cond
-      ;; Если команда начинается с "ударь "
+      ;; Бой
       (str/starts-with? cmd "ударь ")
-      (let [enemy-id (str/trim (subs cmd 6))] ;; Отрезаем слово "ударь " (6 символов)
+      (let [enemy-id (str/trim (subs cmd 6))] 
         (attack-enemy player-id enemy-id))
 
       ;; Движение
@@ -104,29 +139,20 @@
       (= cmd "a") (move-player player-id "west")
       (= cmd "d") (move-player player-id "east")
 
+      ;; Подбор предметов
+      (= cmd "подними патроны") (pickup-item player-id "ammo")
+      (= cmd "подними пистолет") (pickup-item player-id "pistol")
+
       ;; Неизвестная команда
       :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
 
-;; 9. Сборка обзора
-(defn format-vision [player-id]
-  (let [player-pos (get-player-pos player-id)
-        x (:x player-pos)
-        y (:y player-pos)
-        cells (for [dx (range -4 5)
-                    dy (range -4 5)
-                    :when (and (<= 0 (+ x dx) 29) 
-                               (<= 0 (+ y dy) 29)
-                               (in-vision? x y (+ x dx) (+ y dy)))]
-                (format-vision-cell (+ x dx) (+ y dy)))]
-    (str "обзор|начало\n"
-         (clojure.string/join "\n" cells)
-         "\nобзор|конец")))
-
-;; 10. Подключение и отключение
+;; ==========================================
+;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
+;; ==========================================
 (defn join-player [name]
   (let [player-id (str "player-" (rand-int 1000))]
     (dosync
-     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10}))
+     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory []}))
     {:deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))
 
 (defn leave-player [player-id]
