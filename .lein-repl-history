@@ -34,3 +34,22 @@ exit
 (dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 6 :hp 10 :inventory []}))
 (g/handle-command "player1" "подними патроны")
 (get-in @g/game-state [:players "player1" :inventory])
+exit
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 6 :y 17 :hp 10 :inventory ["fuse"]}))
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 6 :y 17 :hp 10 :inventory ["fuse"]}))
+(g/handle-command "player1" "установи предохранитель")
+(get-in @g/game-state [:players "player1" :inventory])
+exit
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 6 :y 17 :hp 10 :inventory ["fuse"]}))
+(g/handle-command "player1" "установи предохранитель")
+(g/is-blocked? 15 17)
+exit
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 6 :y 17 :hp 10 :inventory ["fuse"]}))
+(g/handle-command "player1" "установи предохранитель")
+(g/is-blocked? 15 17)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 24 :y 17 :hp 10 :inventory ["fuse"]}))
+(g/handle-command "player1" "установи предохранитель")
+(g/is-blocked? 15 17)

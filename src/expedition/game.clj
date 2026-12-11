@@ -9,7 +9,9 @@
         :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}} 
         :enemies {"north_guard" {:x 5 :y 6 :hp 6}}
         :items [{:type "pistol" :x 3 :y 3}
-                {:type "ammo" :x 3 :y 3 :count 6}]}))
+                {:type "ammo" :x 3 :y 3 :count 6}]
+        ;; Вот здесь скобки были закрыты неправильно. Теперь :quest внутри ref.
+        :quest {:stations #{}}}))
 
 ;; ==========================================
 ;; 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ И ГЕОМЕТРИЯ
@@ -29,9 +31,10 @@
     :else false))
 
 (defn is-blocked? [x y]
-  (or (is-wall? x y) 
-      (is-internal-wall? x y)
-      (= [x y] [15 17])))
+  (let [stations (:stations (:quest @game-state))]
+    (or (is-wall? x y) 
+        (is-internal-wall? x y)
+        (and (= [x y] [15 17]) (< (count stations) 2)))))
 
 (defn in-vision? [x1 y1 x2 y2]
   (<= (+ (Math/abs (- x1 x2)) 
@@ -119,6 +122,30 @@
         {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы подобрали " item-type)}]})
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
 
+(defn activate-station [player-id station-id]
+  (let [p-pos (get-player-pos player-id)
+        x (:x p-pos)
+        y (:y p-pos)
+        inventory (get-in @game-state [:players player-id :inventory])
+        has-fuse? (some #{"fuse"} inventory)]
+    
+    (if (or (and (= x 6) (= y 17)) (and (= x 24) (= y 17)))
+      
+      (if has-fuse?
+        (do
+          (dosync
+           ;; Включаем станцию
+           (alter game-state update-in [:quest :stations] conj station-id)
+           ;; Удаляем предохранитель из инвентаря (ТУТ БЫЛА ОШИБКА)
+           (alter game-state update-in [:players player-id :inventory] 
+                  (fn [inv] (remove #{"fuse"} inv))))
+          {:deliveries [{:recipients [player-id] :line "ответ|ок|Подстанция включена!"}
+                        {:recipients ["all"] :line (str "событие|подстанция_включена|" station-id)}]})
+        
+        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет предохранителя"}]})
+      
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не на подстанции"}]})))
+
 ;; ==========================================
 ;; 6. ОБРАБОТКА КОМАНД (API)
 ;; ==========================================
@@ -138,6 +165,14 @@
       (= cmd "s") (move-player player-id "south")
       (= cmd "a") (move-player player-id "west")
       (= cmd "d") (move-player player-id "east")
+
+      ;; Активация подстанции
+      (= cmd "установи предохранитель") 
+      (let [p-pos (get-player-pos player-id)
+            x (:x p-pos)]
+        (if (= x 6) 
+          (activate-station player-id "A")
+          (activate-station player-id "B")))
 
       ;; Подбор предметов
       (= cmd "подними патроны") (pickup-item player-id "ammo")
