@@ -157,7 +157,10 @@
         port (if port (Integer/parseInt port) 7777)]
     (if name
       (run-client host port name)
-      (let [name (read-line (str "Имя игрока: "))]
+      (do
+        (print "Имя игрока: ")
+        (flush)
+        (let [name (read-line)]
         (when (str/blank? name)
           (throw (ex-info "Player name must not be empty" {})))
-        (run-client host port name)))))
+          (run-client host port name))))))

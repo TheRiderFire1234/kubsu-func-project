@@ -294,6 +294,7 @@ item_name(предохранитель, fuse).
 item_name(энергетическое_ядро, energy_core).
 item_name(аптечка, medkit).
 item_name(патроны, ammo).
+item_name(пистолет, pistol).
 item_name(pistol, pistol).
 item_name(винтовка, rifle).
 item_name(дробовик, shotgun).
