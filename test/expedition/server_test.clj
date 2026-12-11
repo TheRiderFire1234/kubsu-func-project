@@ -1,5 +1,6 @@
 (ns expedition.server-test
   (:require [clojure.test :refer :all]
+            [expedition.game :as game]
             [expedition.server :as server])
   (:import [java.io BufferedReader BufferedWriter InputStreamReader OutputStreamWriter]
            [java.net Socket]
@@ -138,6 +139,33 @@
     (try
       (send-line! client (str "имя " (apply str (repeat 4096 "a"))))
       (is (= -1 (.read ^BufferedReader (:reader client))))
+      (finally
+        (.close ^Socket (:socket client))
+        (server/stop-server instance)))))
+
+(deftest integrates-server-with-real-game-api
+  (let [instance (server/start-server 0)
+        client (open-client (:port instance))
+        player-id (atom nil)]
+    (try
+      (send-line! client "имя Иван")
+      (let [welcome (read-line! client)
+            id (second (clojure.string/split welcome #"\|"))]
+        (reset! player-id id)
+        (is (= (str "привет|" id "|Иван") welcome))
+        (is (= {:x 1 :y 1 :hp 10}
+               (game/get-player-pos id)))
+        (send-line! client "d")
+        (is (= "ответ|ок|Вы переместились на 2,1" (read-line! client)))
+        (is (= {:x 2 :y 1 :hp 10}
+               (game/get-player-pos id))))
+      (.close ^Socket (:socket client))
+      (loop [attempt 0]
+        (when (and (< attempt 20)
+                   (game/get-player-pos @player-id))
+          (Thread/sleep 10)
+          (recur (inc attempt))))
+      (is (nil? (game/get-player-pos @player-id)))
       (finally
         (.close ^Socket (:socket client))
         (server/stop-server instance)))))
