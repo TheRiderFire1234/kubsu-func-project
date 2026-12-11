@@ -53,3 +53,12 @@ exit
 (dosync (alter g/game-state assoc-in [:players "player1"] {:x 24 :y 17 :hp 10 :inventory ["fuse"]}))
 (g/handle-command "player1" "установи предохранитель")
 (g/is-blocked? 15 17)
+exit
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 15 :y 18 :hp 10 :inventory []}))
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 15 :y 18 :hp 10 :inventory []}))
+(g/handle-command "player1" "ударь core_guard")
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 15 :y 19 :hp 10 :inventory []}))
+(g/handle-command "player1" "подними ядро")
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 27 :y 27 :hp 10 :inventory ["core"]}))
+(g/handle-command "player1" "активируй маяк")

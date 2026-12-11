@@ -7,10 +7,10 @@
 (def game-state
   (ref {:map {}
         :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}} 
-        :enemies {"north_guard" {:x 5 :y 6 :hp 6}}
+        :enemies {"north_guard" {:x 5 :y 6 :hp 6}
+                  "core_guard" {:x 15 :y 19 :hp 18}} ;; Добавили Босса
         :items [{:type "pistol" :x 3 :y 3}
                 {:type "ammo" :x 3 :y 3 :count 6}]
-        ;; Вот здесь скобки были закрыты неправильно. Теперь :quest внутри ref.
         :quest {:stations #{}}}))
 
 ;; ==========================================
@@ -81,7 +81,11 @@
          (if (<= new-hp 0)
            (do
              (alter game-state update :enemies dissoc enemy-id)
-             (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count 4})
+             ;; Дропаем патроны (10 для босса, 4 для обычных)
+             (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
+             ;; Если это босс, дропаем энергетическое ядро
+             (when (= enemy-id "core_guard")
+               (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
              {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг побеждён!"}
                            {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
            {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]}))))))
@@ -130,21 +134,31 @@
         has-fuse? (some #{"fuse"} inventory)]
     
     (if (or (and (= x 6) (= y 17)) (and (= x 24) (= y 17)))
-      
       (if has-fuse?
         (do
           (dosync
-           ;; Включаем станцию
            (alter game-state update-in [:quest :stations] conj station-id)
-           ;; Удаляем предохранитель из инвентаря (ТУТ БЫЛА ОШИБКА)
            (alter game-state update-in [:players player-id :inventory] 
                   (fn [inv] (remove #{"fuse"} inv))))
           {:deliveries [{:recipients [player-id] :line "ответ|ок|Подстанция включена!"}
                         {:recipients ["all"] :line (str "событие|подстанция_включена|" station-id)}]})
-        
         {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет предохранителя"}]})
-      
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не на подстанции"}]})))
+
+;; НОВАЯ ФУНКЦИЯ: Активация маяка
+(defn activate-beacon [player-id]
+  (let [p-pos (get-player-pos player-id)
+        x (:x p-pos)
+        y (:y p-pos)
+        inventory (get-in @game-state [:players player-id :inventory])
+        has-core? (some #{"core"} inventory)]
+    (if (and (= x 27) (= y 27) has-core?)
+      (do
+        (dosync
+         (alter game-state update-in [:players player-id :inventory] 
+                (fn [inv] (remove #{"core"} inv))))
+        {:deliveries [{:recipients ["all"] :line "событие|миссия_завершена"}]})
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не у маяка или у вас нет ядра"}]})))
 
 ;; ==========================================
 ;; 6. ОБРАБОТКА КОМАНД (API)
@@ -155,30 +169,23 @@
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)]
     (cond
-      ;; Бой
-      (str/starts-with? cmd "ударь ")
-      (let [enemy-id (str/trim (subs cmd 6))] 
-        (attack-enemy player-id enemy-id))
-
-      ;; Движение
+      (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
+      
       (= cmd "w") (move-player player-id "north")
       (= cmd "s") (move-player player-id "south")
       (= cmd "a") (move-player player-id "west")
       (= cmd "d") (move-player player-id "east")
 
-      ;; Активация подстанции
       (= cmd "установи предохранитель") 
-      (let [p-pos (get-player-pos player-id)
-            x (:x p-pos)]
-        (if (= x 6) 
-          (activate-station player-id "A")
-          (activate-station player-id "B")))
+      (let [x (:x (get-player-pos player-id))]
+        (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
 
-      ;; Подбор предметов
       (= cmd "подними патроны") (pickup-item player-id "ammo")
       (= cmd "подними пистолет") (pickup-item player-id "pistol")
+      (= cmd "подними ядро") (pickup-item player-id "core")
 
-      ;; Неизвестная команда
+      (= cmd "активируй маяк") (activate-beacon player-id)
+
       :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
 
 ;; ==========================================
