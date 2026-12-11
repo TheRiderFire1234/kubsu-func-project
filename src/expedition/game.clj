@@ -6,10 +6,7 @@
 ;; ==========================================
 (def game-state
   (ref {:map {}
-        :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}}
-        :player-names {}
-        :next-player-id 2
-        :mission-status :ongoing
+        :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}} 
         :enemies {"north_guard" {:x 5 :y 6 :hp 6}
                   "core_guard" {:x 15 :y 19 :hp 18}} ;; Добавили Босса
         :items [{:type "pistol" :x 3 :y 3}
@@ -195,32 +192,10 @@
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
 ;; ==========================================
 (defn join-player [name]
-  (dosync
-   (let [state @game-state
-         player-index (:next-player-id state)
-         player-id (str "player" player-index)]
-     (cond
-       (= :completed (:mission-status state))
-       {:error-line "ошибка|Миссия завершена"}
-
-       (some #{name} (vals (:player-names state)))
-       {:error-line "ошибка|Имя уже занято"}
-
-       (>= (count (:player-names state)) 4)
-       {:error-line "ошибка|Лимит игроков достигнут"}
-
-       :else
-       (do
-         (alter game-state assoc-in [:players player-id]
-                {:x 1 :y 1 :hp 10 :inventory []})
-         (alter game-state assoc-in [:player-names player-id] name)
-         (alter game-state assoc :next-player-id (inc player-index))
-         {:player-id player-id
-          :deliveries [{:recipients [player-id]
-                        :line (str "привет|" player-id "|" name)}]})))))
+  (let [player-id (str "player-" (rand-int 1000))]
+    (dosync
+     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory []}))
+    {:deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))
 
 (defn leave-player [player-id]
-  (dosync
-   (alter game-state update :players dissoc player-id)
-   (alter game-state update :player-names dissoc player-id)
-   {:deliveries []}))
+  {:deliveries []})

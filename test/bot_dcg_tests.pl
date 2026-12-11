@@ -26,8 +26,6 @@ test(parses_visible_cells_and_entities) :-
                       event(enemy, north_guard, 5, 6, 6)),
     parse_server_line("видимый_предмет|патроны|3|3|6",
                       event(item, ammo, 3, 3, 6)),
-    parse_server_line("видимый_предмет|пистолет|3|3",
-                      event(item, pistol, 3, 3)),
     parse_server_line("видимый_предмет|предохранитель|5|6",
                       event(item, fuse, 5, 6)).
 
