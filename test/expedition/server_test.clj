@@ -156,6 +156,19 @@
         (.close ^Socket (:socket client))
         (server/stop-server instance)))))
 
+(deftest closes-connection-for-malformed-utf8
+  (let [{:keys [api]} (game-api-fixture)
+        instance (server/start-server 0 {:game-api api})
+        client (open-client (:port instance))]
+    (try
+      (.write ^java.io.OutputStream (.getOutputStream ^Socket (:socket client))
+              (byte-array [0xFF 0xFE 10]))
+      (.flush (.getOutputStream ^Socket (:socket client)))
+      (is (= -1 (.read ^BufferedReader (:reader client))))
+      (finally
+        (.close ^Socket (:socket client))
+        (server/stop-server instance)))))
+
 (deftest integrates-server-with-real-game-api
   (let [instance (server/start-server 0)
         client (open-client (:port instance))
