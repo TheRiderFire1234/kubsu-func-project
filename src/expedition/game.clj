@@ -6,7 +6,7 @@
 ;; ==========================================
 (def game-state
   (ref {:map {}
-        :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}} 
+        :players {"player1" {:x 1 :y 1 :hp 10 :inventory [] :name "Игрок" :is-chatting false}} 
         :enemies {"north_guard" {:x 5 :y 6 :hp 6}
                   "core_guard" {:x 15 :y 19 :hp 18}}
         :items [{:type "pistol" :x 3 :y 3}
@@ -61,7 +61,6 @@
         inventory (get-in @game-state [:players player-id :inventory])
         ammo-count (count (filter #{"ammo"} inventory))
         
-        ;; Определяем оружие и его характеристики
         weapon (cond
                  (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
                  (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
@@ -69,19 +68,16 @@
                  (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
                  :else {:name "кулаки" :dmg 1 :range 1})]
     
-    ;; Если оружие есть, но нет патронов - бьем кулаками
     (let [can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
           final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
       
       (if (> dist (:range final-weapon))
         {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
         (dosync
-         ;; Тратим патрон, если стреляли
          (when can-shoot?
            (alter game-state update-in [:players player-id :inventory] 
                   (fn [inv] (let [idx (.indexOf inv "ammo")] (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
          
-         ;; Наносим урон
          (alter game-state update-in [:enemies enemy-id :hp] - (:dmg final-weapon))
          (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
            (if (<= new-hp 0)
@@ -93,13 +89,13 @@
                {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг убит с помощью " (:name final-weapon))}
                              {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
              {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon) " урона с помощью " (:name final-weapon))}]})))))))
-                    
+
 (defn handle-player-death [player-id]
   (dosync
    (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
          inv (get-in @game-state [:players player-id :inventory])]
      (doseq [item inv] (alter game-state update :items conj {:type item :x x :y y}))
-     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory []})
+     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name (get-in @game-state [:players player-id :name]) :is-chatting false})
      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы погибли и возродились в лагере!"}]})))
 
 (defn move-enemies [player-id]
@@ -170,31 +166,64 @@
 
 (defn handle-command [player-id raw-line]
   (let [cmd (parse-command raw-line)
-        ;; 1. Сначала обрабатываем команду игрока и сохраняем результат
-        result (cond
-                 (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
-                 (= cmd "w") (move-player player-id "north") (= cmd "s") (move-player player-id "south")
-                 (= cmd "a") (move-player player-id "west")  (= cmd "d") (move-player player-id "east")
-                 (= cmd "установи предохранитель") (let [x (:x (get-player-pos player-id))] (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
-                 (= cmd "подними патроны") (pickup-item player-id "ammo")
-                 (= cmd "подними пистолет") (pickup-item player-id "pistol")
-                 (= cmd "подними ядро") (pickup-item player-id "core")
-                 (= cmd "активируй маяк") (activate-beacon player-id)
-                 :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})]
+        is-chatting? (get-in @game-state [:players player-id :is-chatting])]
     
-    ;; 2. Ход врагов
-    (move-enemies player-id)
-    
-    ;; 3. Проверка смерти (если HP <= 0, возвращаем результат смерти, иначе - обычный результат)
-    (if (<= (get-in @game-state [:players player-id :hp]) 0)
-      (handle-player-death player-id)
-      result)))
+    (if is-chatting?
+      (do
+        (dosync (alter game-state assoc-in [:players player-id :is-chatting] false))
+        (if (or (str/blank? cmd) (str/includes? cmd "|") (> (count cmd) 200))
+          {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неверный формат чата."}]}
+          (let [p-name (get-in @game-state [:players player-id :name])]
+            {:deliveries [{:recipients ["all"] :line (str "чат|" player-id "|" p-name "|" cmd)}]})))
+      
+      (let [result (cond
+                     (= cmd "t") 
+                     (do (dosync (alter game-state assoc-in [:players player-id :is-chatting] true))
+                         {:deliveries [{:recipients [player-id] :line "чат|введите сообщение"}]})
+
+                     (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
+                     (= cmd "w") (move-player player-id "north") 
+                     (= cmd "s") (move-player player-id "south")
+                     (= cmd "a") (move-player player-id "west")  
+                     (= cmd "d") (move-player player-id "east")
+                     (= cmd "установи предохранитель") 
+                     (let [x (:x (get-player-pos player-id))] (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
+                     
+                     (= cmd "подними патроны") (pickup-item player-id "ammo")
+                     (= cmd "подними пистолет") (pickup-item player-id "pistol")
+                     (= cmd "подними винтовку") (pickup-item player-id "rifle")
+                     (= cmd "подними дробовик") (pickup-item player-id "shotgun")
+                     (= cmd "подними автомат") (pickup-item player-id "smg")
+                     (= cmd "подними ядро") (pickup-item player-id "core")
+                     
+                     (= cmd "подними аптечку") (pickup-item player-id "medkit")
+                     
+                     (= cmd "используй аптечку")
+                     (let [inv (get-in @game-state [:players player-id :inventory])
+                           has-med? (some #{"medkit"} inv)
+                           hp (get-in @game-state [:players player-id :hp])]
+                       (if (and has-med? (< hp 10))
+                         (do
+                           (dosync
+                            (alter game-state update-in [:players player-id :inventory] 
+                                   (fn [i] (let [idx (.indexOf i "medkit")] (vec (concat (subvec i 0 idx) (subvec i (inc idx)))))))
+                            (alter game-state update-in [:players player-id :hp] #(min 10 (+ % 5))))
+                           {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы использовали аптечку (+5 HP)"}]})
+                         {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет аптечки или полное здоровье"}]}))
+
+                     (= cmd "активируй маяк") (activate-beacon player-id)
+                     :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})]
+        
+        (move-enemies player-id)
+        (if (<= (get-in @game-state [:players player-id :hp]) 0)
+          (handle-player-death player-id)
+          result)))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
 ;; ==========================================
 (defn join-player [name]
   (let [player-id (str "player-" (rand-int 1000))]
-    (dosync (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory []}))
+    (dosync (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name name :is-chatting false}))
     {:deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))
 (defn leave-player [player-id] {:deliveries []})
