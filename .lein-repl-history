@@ -73,3 +73,9 @@ exit
 (get-in @g/game-state [:players "player1" :hp])
 (g/handle-command "player1" "подними патроны")
 (g/get-player-pos "player1")
+exit
+(require '[expedition.game :as g] :reload)
+(dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 4 :hp 10 :inventory ["pistol" "ammo" "ammo" "ammo"]}))
+(g/handle-command "player1" "ударь north_guard")
+(get-in @g/game-state [:enemies "north_guard" :hp])
+(count (filter #{"ammo"} (get-in @g/game-state [:players "player1" :inventory])))
