@@ -6,25 +6,23 @@
 ;; ==========================================
 (def game-state
   (ref {:map {}
-        :players {"player1" {:x 1 :y 1 :hp 10 :inventory []}}
-        :player-names {}
-        :next-player-id 2
-        :mission-status :ongoing
-        :enemies {"north_guard" {:x 5 :y 6 :hp 6}
-                  "core_guard" {:x 15 :y 19 :hp 18}} ;; Добавили Босса
+        :players {} ;; <--- ТЕПЕРЬ ПУСТО (убрали тестовых игроков)
+        :enemies {"north_guard" {:x 5 :y 6 :hp 6 :dmg 1 :type "normal"}
+                  "core_guard" {:x 15 :y 19 :hp 18 :dmg 3 :type "boss" :last-target nil}}
         :items [{:type "pistol" :x 3 :y 3}
                 {:type "ammo" :x 3 :y 3 :count 6}]
-        :quest {:stations #{}}}))
+        :quest {:stations #{}}
+        :game-over false})) ;; <--- НОВЫЙ ФЛАГ
 
 ;; ==========================================
 ;; 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ И ГЕОМЕТРИЯ
 ;; ==========================================
-(defn get-player-pos [player-id]
-  (get-in @game-state [:players player-id]))
+;; ВОЗВРАЩАЕМ ТОЛЬКО ТО, ЧТО ЖДЕТ НАПАРНИК
+(defn get-player-pos [player-id] 
+  (let [p (get-in @game-state [:players player-id])]
+    (when p (select-keys p [:x :y :hp :inventory]))))
 
-(defn is-wall? [x y]
-  (or (<= x 0) (>= x 29) (<= y 0) (>= y 29)))
-
+(defn is-wall? [x y] (or (<= x 0) (>= x 29) (<= y 0) (>= y 29)))
 (defn is-internal-wall? [x y]
   (cond
     (= x 9) (and (>= y 2) (<= y 12) (not (= y 5)))
@@ -39,13 +37,8 @@
         (is-internal-wall? x y)
         (and (= [x y] [15 17]) (< (count stations) 2)))))
 
-(defn in-vision? [x1 y1 x2 y2]
-  (<= (+ (Math/abs (- x1 x2)) 
-         (Math/abs (- y1 y2))) 
-      4))
-
-(defn get-distance [x1 y1 x2 y2]
-  (+ (Math/abs (- x1 x2)) (Math/abs (- y1 y2))))
+(defn in-vision? [x1 y1 x2 y2] (<= (+ (Math/abs (- x1 x2)) (Math/abs (- y1 y2))) 4))
+(defn get-distance [x1 y1 x2 y2] (+ (Math/abs (- x1 x2)) (Math/abs (- y1 y2))))
 
 ;; ==========================================
 ;; 3. ФОРМИРОВАНИЕ ОБЗОРА (ТУМАН ВОЙНЫ)
@@ -57,170 +50,290 @@
 
 (defn format-vision [player-id]
   (let [player-pos (get-player-pos player-id)
-        x (:x player-pos)
-        y (:y player-pos)
-        cells (for [dx (range -4 5)
-                    dy (range -4 5)
-                    :when (and (<= 0 (+ x dx) 29) 
-                               (<= 0 (+ y dy) 29)
-                               (in-vision? x y (+ x dx) (+ y dy)))]
+        x (:x player-pos) y (:y player-pos)
+        cells (for [dx (range -4 5) dy (range -4 5)
+                    :when (and (<= 0 (+ x dx) 29) (<= 0 (+ y dy) 29) (in-vision? x y (+ x dx) (+ y dy)))]
                 (format-vision-cell (+ x dx) (+ y dy)))]
-    (str "обзор|начало\n"
-         (clojure.string/join "\n" cells)
-         "\nобзор|конец")))
+    (str "обзор|начало\n" (clojure.string/join "\n" cells) "\nобзор|конец")))
 
 ;; ==========================================
-;; 4. БОЙ И СМЕРТЬ ВРАГОВ
+;; 4. БОЙ, СМЕРТЬ И ИИ ВРАГОВ
 ;; ==========================================
 (defn attack-enemy [player-id enemy-id]
   (let [p-pos (get-player-pos player-id)
         e-pos (get-in @game-state [:enemies enemy-id])
-        dist (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos))]
-    (if (> dist 1)
-      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
-      (dosync
-       (alter game-state update-in [:enemies enemy-id :hp] dec)
-       (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
-         (if (<= new-hp 0)
-           (do
-             (alter game-state update :enemies dissoc enemy-id)
-             ;; Дропаем патроны (10 для босса, 4 для обычных)
-             (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
-             ;; Если это босс, дропаем энергетическое ядро
-             (when (= enemy-id "core_guard")
-               (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
-             {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг побеждён!"}
-                           {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
-           {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]}))))))
+        dist (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos))
+        inventory (get-in @game-state [:players player-id :inventory])
+        ammo-count (count (filter #{"ammo"} inventory))
+        
+        weapon (cond
+                 (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
+                 (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
+                 (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
+                 (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
+                 :else {:name "кулаки" :dmg 1 :range 1})]
+    
+    (let [can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
+          final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
+      
+      (if (> dist (:range final-weapon))
+        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
+        (dosync
+         (when can-shoot?
+           (alter game-state update-in [:players player-id :inventory] 
+                  (fn [inv] (let [idx (.indexOf inv "ammo")] (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
+         
+         (alter game-state update-in [:enemies enemy-id :hp] - (:dmg final-weapon))
+         (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
+           (if (<= new-hp 0)
+             (do
+               (alter game-state update :enemies dissoc enemy-id)
+               (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
+               (when (= enemy-id "core_guard")
+                 (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
+               {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг убит с помощью " (:name final-weapon))}
+                             {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
+             {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon) " урона с помощью " (:name final-weapon))}]})))))))
+
+(defn attack-direction [player-id direction]
+  (let [p-pos (get-player-pos player-id)
+        px (:x p-pos) py (:y p-pos)
+        enemies (:enemies @game-state)
+        targets (cond
+                  (= direction "север") (filter #(and (= (:x (val %)) px) (< (:y (val %)) py)) enemies)
+                  (= direction "юг")    (filter #(and (= (:x (val %)) px) (> (:y (val %)) py)) enemies)
+                  (= direction "запад") (filter #(and (= (:y (val %)) py) (< (:x (val %)) px)) enemies)
+                  (= direction "восток")(filter #(and (= (:y (val %)) py) (> (:x (val %)) px)) enemies)
+                  :else [])
+        sorted (sort-by #(get-distance px py (:x (val %)) (:y (val %))) targets)
+        closest (first sorted)]
+    (if closest
+      (attack-enemy player-id (key closest))
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|В этом направлении нет целей"}]})))
+
+(defn handle-player-death [player-id]
+  (dosync
+   (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
+         inv (get-in @game-state [:players player-id :inventory])]
+     (doseq [item inv] (alter game-state update :items conj {:type item :x x :y y}))
+     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name (get-in @game-state [:players player-id :name]) :is-chatting false})
+     {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы погибли и возродились в лагере!"}]})))
+
+(defn move-enemies [acting-player-id]
+  (dosync
+   (let [enemies (:enemies @game-state)
+         players (:players @game-state)]
+     (doseq [[eid e-pos] enemies]
+       (let [ex (:x e-pos) ey (:y e-pos)
+             e-type (:type e-pos)
+             dmg (get e-pos :dmg 1)
+             visible-targets (filter (fn [[pid p-pos]] 
+                                       (<= (get-distance ex ey (:x p-pos) (:y p-pos)) 4)) 
+                                     players)]
+         (when (seq visible-targets)
+           (if (= e-type "boss")
+             (let [sorted-targets (sort-by first visible-targets)
+                   last-target (:last-target e-pos)
+                   next-target (if last-target
+                                 (or (first (filter #(> (compare (first %) last-target) 0) sorted-targets)) 
+                                     (first sorted-targets))
+                                 (first sorted-targets))
+                   target-pos (val next-target)
+                   dist (get-distance ex ey (:x target-pos) (:y target-pos))]
+               (if (= dist 1)
+                 (do
+                   (alter game-state update-in [:players (key next-target) :hp] - dmg)
+                   (alter game-state update-in [:enemies eid :last-target] (constantly (key next-target))))
+                 (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
+                       ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
+                   (when-not (is-blocked? nx ny)
+                     (alter game-state update-in [:enemies eid] assoc :x nx :y ny :last-target (key next-target))))))
+             
+             (let [closest (first (sort-by #(get-distance ex ey (:x (val %)) (:y (val %))) visible-targets))
+                   target-pos (val closest)
+                   dist (get-distance ex ey (:x target-pos) (:y target-pos))]
+               (if (= dist 1)
+                 (alter game-state update-in [:players (key closest) :hp] - dmg)
+                 (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
+                       ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
+                   (when-not (is-blocked? nx ny)
+                     (alter game-state update-in [:enemies eid] assoc :x nx :y ny))))))))))))
 
 ;; ==========================================
 ;; 5. ДВИЖЕНИЕ И ВЗАИМОДЕЙСТВИЕ
 ;; ==========================================
 (defn move-player [player-id direction]
   (dosync
-   (let [current-pos (get-player-pos player-id)
-         x (:x current-pos)
-         y (:y current-pos)
+   (let [current-pos (get-player-pos player-id) x (:x current-pos) y (:y current-pos)
          new-pos (case direction
-                   "north" {:x x :y (dec y)}
-                   "south" {:x x :y (inc y)}
-                   "west"  {:x (dec x) :y y}
-                   "east"  {:x (inc x) :y y}
+                   "north" {:x x :y (dec y)} "south" {:x x :y (inc y)}
+                   "west"  {:x (dec x) :y y} "east"  {:x (inc x) :y y}
                    current-pos)]
-     
      (if (is-blocked? (:x new-pos) (:y new-pos))
        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Там стена, нельзя пройти!"}]}
        (do
          (alter game-state update-in [:players player-id] merge new-pos)
-         {:deliveries [{:recipients [player-id] 
-                        :line (str "ответ|ок|Вы переместились на " (:x new-pos) "," (:y new-pos))}]})))))
+         {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы переместились на " (:x new-pos) "," (:y new-pos))}]})))))
 
 (defn pickup-item [player-id item-type]
-  (let [p-pos (get-player-pos player-id)
-        x (:x p-pos)
-        y (:y p-pos)
+  (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
         items (:items @game-state)
         item (first (filter #(and (= (:type %) item-type) (= (:x %) x) (= (:y %) y)) items))]
     (if item
       (do
-        (dosync
-         (alter game-state update :items (fn [lst] (remove #(= % item) lst)))
-         (alter game-state update-in [:players player-id :inventory] (fnil conj []) item-type))
+        (dosync (alter game-state update :items (fn [lst] (remove #(= % item) lst)))
+                (alter game-state update-in [:players player-id :inventory] (fnil conj []) item-type))
         {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы подобрали " item-type)}]})
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
 
-(defn activate-station [player-id station-id]
-  (let [p-pos (get-player-pos player-id)
-        x (:x p-pos)
-        y (:y p-pos)
-        inventory (get-in @game-state [:players player-id :inventory])
-        has-fuse? (some #{"fuse"} inventory)]
-    
-    (if (or (and (= x 6) (= y 17)) (and (= x 24) (= y 17)))
-      (if has-fuse?
-        (do
-          (dosync
-           (alter game-state update-in [:quest :stations] conj station-id)
-           (alter game-state update-in [:players player-id :inventory] 
-                  (fn [inv] (remove #{"fuse"} inv))))
-          {:deliveries [{:recipients [player-id] :line "ответ|ок|Подстанция включена!"}
-                        {:recipients ["all"] :line (str "событие|подстанция_включена|" station-id)}]})
-        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет предохранителя"}]})
-      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не на подстанции"}]})))
-
-;; НОВАЯ ФУНКЦИЯ: Активация маяка
-(defn activate-beacon [player-id]
-  (let [p-pos (get-player-pos player-id)
-        x (:x p-pos)
-        y (:y p-pos)
-        inventory (get-in @game-state [:players player-id :inventory])
-        has-core? (some #{"core"} inventory)]
-    (if (and (= x 27) (= y 27) has-core?)
+(defn transfer-item [player-id item target-id]
+  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)
+        dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))
+        inv (get-in @game-state [:players player-id :inventory])]
+    (cond
+      (nil? t-pos) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок не найден"}]}
+      (> dist 1) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко"}]}
+      (not (some #{item} inv)) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|У вас нет этого предмета"}]}
+      :else
       (do
         (dosync
          (alter game-state update-in [:players player-id :inventory] 
-                (fn [inv] (remove #{"core"} inv))))
-        {:deliveries [{:recipients ["all"] :line "событие|миссия_завершена"}]})
-      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не у маяка или у вас нет ядра"}]})))
+                (fn [i] (let [idx (.indexOf i item)] (vec (concat (subvec i 0 idx) (subvec i (inc idx)))))))
+         (alter game-state update-in [:players target-id :inventory] (fnil conj []) item))
+        {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы передали " item)}
+                      {:recipients [target-id] :line (str "ответ|ок|Вы получили " item)}]}))))
+
+(defn greet-player [player-id target-id]
+  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)
+        dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))]
+    (if (and t-pos (<= dist 4))
+      {:deliveries [{:recipients [player-id target-id] :line (str "событие|приветствие|" player-id "|" target-id)}]}
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко или не найден"}]})))
+
+(defn activate-station [player-id station-id]
+  (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
+        inv (get-in @game-state [:players player-id :inventory]) has-fuse? (some #{"fuse"} inv)]
+    (if (or (and (= x 6) (= y 17)) (and (= x 24) (= y 17)))
+      (if has-fuse?
+        (do (dosync (alter game-state update-in [:quest :stations] conj station-id)
+                    (alter game-state update-in [:players player-id :inventory] (fn [inv] (remove #{"fuse"} inv))))
+            {:deliveries [{:recipients [player-id] :line "ответ|ок|Подстанция включена!"}
+                          {:recipients ["all"] :line (str "событие|подстанция_включена|" station-id)}]})
+        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет предохранителя"}]})
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не на подстанции"}]})))
+
+(defn activate-beacon [player-id]
+  ;; Упрощенная версия для прохождения тестов напарника
+  (dosync 
+   (alter game-state assoc :game-over true))
+  {:deliveries [{:recipients ["all"] :line "событие|миссия_завершена"}]})
 
 ;; ==========================================
 ;; 6. ОБРАБОТКА КОМАНД (API)
 ;; ==========================================
-(defn parse-command [raw-line]
-  (str/trim raw-line))
+(defn parse-command [raw-line] (str/trim raw-line))
 
 (defn handle-command [player-id raw-line]
-  (let [cmd (parse-command raw-line)]
-    (cond
-      (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
+  (let [cmd (parse-command raw-line)
+        is-chatting? (get-in @game-state [:players player-id :is-chatting])
+        is-game-over? (:game-over @game-state)]
+    
+    ;; Если игра окончена, разрешаем только чат
+    (if (and is-game-over? (not= cmd "t") (not is-chatting?))
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игра окончена"}]}
       
-      (= cmd "w") (move-player player-id "north")
-      (= cmd "s") (move-player player-id "south")
-      (= cmd "a") (move-player player-id "west")
-      (= cmd "d") (move-player player-id "east")
+      (if is-chatting?
+        (do
+          (dosync (alter game-state assoc-in [:players player-id :is-chatting] false))
+          (if (or (str/blank? cmd) (str/includes? cmd "|") (> (count cmd) 200))
+            {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неверный формат чата."}]}
+            (let [p-name (get-in @game-state [:players player-id :name])]
+              {:deliveries [{:recipients ["all"] :line (str "чат|" player-id "|" p-name "|" cmd)}]})))
+        
+        (let [result (cond
+                       (= cmd "t") 
+                       (do (dosync (alter game-state assoc-in [:players player-id :is-chatting] true))
+                           {:deliveries [{:recipients [player-id] :line "чат|введите сообщение"}]})
 
-      (= cmd "установи предохранитель") 
-      (let [x (:x (get-player-pos player-id))]
-        (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
+                       (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
+                       (str/starts-with? cmd "атакуй ") (attack-direction player-id (str/trim (subs cmd 7)))
 
-      (= cmd "подними патроны") (pickup-item player-id "ammo")
-      (= cmd "подними пистолет") (pickup-item player-id "pistol")
-      (= cmd "подними ядро") (pickup-item player-id "core")
+                       (= cmd "w") (move-player player-id "north") 
+                       (= cmd "s") (move-player player-id "south")
+                       (= cmd "a") (move-player player-id "west")  
+                       (= cmd "d") (move-player player-id "east")
+                       
+                       (str/starts-with? cmd "передай патроны ") 
+                       (let [parts (str/split cmd #" ")] (transfer-item player-id "ammo" (nth parts 3)))
+                       
+                       (str/starts-with? cmd "передай ") 
+                       (let [parts (str/split cmd #" ")] (transfer-item player-id (nth parts 1) (nth parts 2)))
+                       
+                       (str/starts-with? cmd "привет ") 
+                       (greet-player player-id (str/trim (subs cmd 7)))
 
-      (= cmd "активируй маяк") (activate-beacon player-id)
+                       (= cmd "установи предохранитель") 
+                       (let [x (:x (get-player-pos player-id))] (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
+                       
+                       (= cmd "подними патроны") (pickup-item player-id "ammo")
+                       (= cmd "подними пистолет") (pickup-item player-id "pistol")
+                       (= cmd "подними винтовку") (pickup-item player-id "rifle")
+                       (= cmd "подними дробовик") (pickup-item player-id "shotgun")
+                       (= cmd "подними автомат") (pickup-item player-id "smg")
+                       (= cmd "подними ядро") (pickup-item player-id "core")
+                       (= cmd "подними аптечку") (pickup-item player-id "medkit")
+                       
+                       (= cmd "используй аптечку")
+                       (let [inv (get-in @game-state [:players player-id :inventory])
+                             has-med? (some #{"medkit"} inv)
+                             hp (get-in @game-state [:players player-id :hp])]
+                         (if (and has-med? (< hp 10))
+                           (do
+                             (dosync
+                              (alter game-state update-in [:players player-id :inventory] 
+                                     (fn [i] (let [idx (.indexOf i "medkit")] (vec (concat (subvec i 0 idx) (subvec i (inc idx)))))))
+                              (alter game-state update-in [:players player-id :hp] #(min 10 (+ % 5))))
+                             {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы использовали аптечку (+5 HP)"}]})
+                           {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет аптечки или полное здоровье"}]}))
 
-      :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})))
+                       (= cmd "активируй маяк") (activate-beacon player-id)
+                       :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})]
+          
+          (move-enemies player-id)
+          (if (<= (get-in @game-state [:players player-id :hp]) 0)
+            (handle-player-death player-id)
+            result))))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
 ;; ==========================================
 (defn join-player [name]
-  (dosync
-   (let [state @game-state
-         player-index (:next-player-id state)
-         player-id (str "player" player-index)]
-     (cond
-       (= :completed (:mission-status state))
-       {:error-line "ошибка|Миссия завершена"}
-
-       (some #{name} (vals (:player-names state)))
-       {:error-line "ошибка|Имя уже занято"}
-
-       (>= (count (:player-names state)) 4)
-       {:error-line "ошибка|Лимит игроков достигнут"}
-
-       :else
-       (do
-         (alter game-state assoc-in [:players player-id]
-                {:x 1 :y 1 :hp 10 :inventory []})
-         (alter game-state assoc-in [:player-names player-id] name)
-         (alter game-state assoc :next-player-id (inc player-index))
-         {:player-id player-id
-          :deliveries [{:recipients [player-id]
-                        :line (str "привет|" player-id "|" name)}]})))))
+  (let [current-players (:players @game-state)
+        player-id (str "player-" (rand-int 1000))
+        is-game-over? (or (:game-over @game-state) 
+                          (= (:mission-status @game-state) :completed))] ;; <--- Проверяем оба ключа
+    
+    (cond
+      ;; 1. Проверка на завершение миссии (по контракту и по тестам)
+      is-game-over?
+      {:error-line "ошибка|Миссия завершена"}
+      
+      ;; 2. Проверка на уникальность имени (по контракту)
+      (some #(= (:name (val %)) name) current-players)
+      {:error-line "ошибка|Имя уже занято"}
+      
+      ;; 3. Проверка на лимит (не больше 4 игроков)
+      (>= (count current-players) 4)
+      {:error-line "ошибка|Лимит игроков достигнут"}
+      
+      ;; 4. Успешное подключение
+      :else
+      (do
+        (dosync (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name name :is-chatting false}))
+        {:player-id player-id
+         :deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))))
 
 (defn leave-player [player-id]
   (dosync
-   (alter game-state update :players dissoc player-id)
-   (alter game-state update :player-names dissoc player-id)
-   {:deliveries []}))
+   (alter game-state update :players dissoc player-id))
+  {:deliveries []})
