@@ -59,47 +59,41 @@
         e-pos (get-in @game-state [:enemies enemy-id])
         dist (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos))
         inventory (get-in @game-state [:players player-id :inventory])
-        has-pistol? (some #{"pistol"} inventory)
-        ammo-count (count (filter #{"ammo"} inventory))]
-    
-    ;; Проверяем, может ли игрок стрелять
-    (if (and has-pistol? (> ammo-count 0) (<= dist 3))
-      ;; СТРЕЛЬБА ИЗ ПИСТОЛЕТА
-      (do
-        (dosync
-         ;; Тратим 1 патрон
-         (alter game-state update-in [:players player-id :inventory] 
-                (fn [inv] (let [idx (.indexOf inv "ammo")] (vec (concat (subvec inv 0 idx) (subvec inv (inc idx)))))))
-         ;; Наносим 3 урона
-         (alter game-state update-in [:enemies enemy-id :hp] - 3)
-         (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
-           (if (<= new-hp 0)
-             (do
-               (alter game-state update :enemies dissoc enemy-id)
-               (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
-               (when (= enemy-id "core_guard")
-                 (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
-               {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг застрелен!"}
-                             {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
-             {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы выстрелили во врага!"}]}))))
-      
-      ;; БЛИЖНИЙ БОЙ (если нет оружия/патронов или враг далеко)
-      (if (<= dist 1)
-        (dosync
-         (alter game-state update-in [:enemies enemy-id :hp] dec)
-         (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
-           (if (<= new-hp 0)
-             (do
-               (alter game-state update :enemies dissoc enemy-id)
-               (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
-               (when (= enemy-id "core_guard")
-                 (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
-               {:deliveries [{:recipients [player-id] :line "ответ|ок|Враг побеждён!"}
-                             {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
-             {:deliveries [{:recipients [player-id] :line "ответ|ок|Вы ударили врага!"}]})))
-        ;; Если враг слишком далеко для кулака
-        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко (нужен пистолет и патроны)"}]}))))
+        ammo-count (count (filter #{"ammo"} inventory))
         
+        ;; Определяем оружие и его характеристики
+        weapon (cond
+                 (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
+                 (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
+                 (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
+                 (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
+                 :else {:name "кулаки" :dmg 1 :range 1})]
+    
+    ;; Если оружие есть, но нет патронов - бьем кулаками
+    (let [can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
+          final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
+      
+      (if (> dist (:range final-weapon))
+        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
+        (dosync
+         ;; Тратим патрон, если стреляли
+         (when can-shoot?
+           (alter game-state update-in [:players player-id :inventory] 
+                  (fn [inv] (let [idx (.indexOf inv "ammo")] (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
+         
+         ;; Наносим урон
+         (alter game-state update-in [:enemies enemy-id :hp] - (:dmg final-weapon))
+         (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
+           (if (<= new-hp 0)
+             (do
+               (alter game-state update :enemies dissoc enemy-id)
+               (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
+               (when (= enemy-id "core_guard")
+                 (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
+               {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг убит с помощью " (:name final-weapon))}
+                             {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
+             {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon) " урона с помощью " (:name final-weapon))}]})))))))
+                    
 (defn handle-player-death [player-id]
   (dosync
    (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
