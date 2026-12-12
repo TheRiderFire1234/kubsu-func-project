@@ -108,3 +108,4 @@ exit
 (dosync (alter g/game-state assoc-in [:players "player1"] {:x 5 :y 2 :hp 10 :inventory ["rifle" "ammo"] :name "Игрок" :is-chatting false}))
 (g/handle-command "player1" "атакуй юг")
 (get-in @g/game-state [:enemies "north_guard" :hp])
+exit
