@@ -2,13 +2,16 @@
   (:require [clojure.test :refer :all]
             [expedition.game :as g]))
 
+(def initial-game-state @g/game-state)
+
 (defn reset-state! []
   (dosync
    (alter g/game-state (constantly {:map {}
                                     :players {"p1" {:x 1 :y 1 :hp 10 :inventory [] :name "Игрок" :is-chatting false}}
                                     :enemies {"guard" {:x 1 :y 2 :hp 6 :dmg 1 :type "normal"}}
                                     :items []
-                                    :quest {:stations #{}}}))))
+                                    :quest {:stations #{}}
+                                    :game-over false}))))
 
 ;; 1. Тест движения и стен
 (deftest test-movement
@@ -45,3 +48,49 @@
   (testing "Дверь открывается после двух подстанций"
     (dosync (alter g/game-state assoc-in [:quest :stations] #{"A" "B"}))
     (is (false? (g/is-blocked? 15 17)))))
+
+(deftest test-beacon-requires-core-and-correct-location
+  (reset-state!)
+  (let [without-core (g/activate-beacon "p1")]
+    (is (re-find #"у маяка или у вас нет ядра" (:line (first (:deliveries without-core)))))
+    (is (not (:game-over @g/game-state))))
+
+  (dosync
+   (alter g/game-state assoc-in [:players "p1" :inventory] ["core"]))
+  (let [with-core-in-camp (g/activate-beacon "p1")]
+    (is (re-find #"у маяка или у вас нет ядра" (:line (first (:deliveries with-core-in-camp)))))
+    (is (not (:game-over @g/game-state))))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 27 :y 27}))
+  (let [result (g/activate-beacon "p1")]
+    (is (= "событие|миссия_завершена" (:line (first (:deliveries result)))))
+    (is (:game-over @g/game-state))
+    (is (= :completed (:mission-status @g/game-state)))
+    (is (empty? (get-in @g/game-state [:players "p1" :inventory])))))
+
+(deftest test-solo-boss-defeat-and-core-pickup
+  (dosync (ref-set g/game-state initial-game-state))
+  (dosync
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 3 :y 3 :hp 10 :inventory [] :name "Игрок" :is-chatting false}))
+
+  (g/pickup-item "p1" "pistol")
+  (g/pickup-item "p1" "ammo")
+  (is (= 6 (count (filter #{"ammo"} (get-in @g/game-state [:players "p1" :inventory])))))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 15 :y 18}))
+  (dotimes [_ 4]
+    (g/handle-command "p1" "ударь core_guard"))
+  (is (nil? (get-in @g/game-state [:enemies "core_guard"])))
+  (is (pos? (get-in @g/game-state [:players "p1" :hp])))
+
+  (g/move-player "p1" "south")
+  (g/pickup-item "p1" "core")
+  (is (some #{"core"} (get-in @g/game-state [:players "p1" :inventory])))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 27 :y 27}))
+  (g/handle-command "p1" "активируй маяк")
+  (is (:game-over @g/game-state)))

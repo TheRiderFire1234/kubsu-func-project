@@ -8,7 +8,7 @@
   (ref {:map {}
         :players {} ;; <--- ТЕПЕРЬ ПУСТО (убрали тестовых игроков)
         :enemies {"north_guard" {:x 5 :y 6 :hp 6 :dmg 1 :type "normal"}
-                  "core_guard" {:x 15 :y 19 :hp 18 :dmg 3 :type "boss" :last-target nil}}
+                  "core_guard" {:x 15 :y 19 :hp 12 :dmg 1 :type "boss" :last-target nil}}
         :items [{:type "pistol" :x 3 :y 3}
                 {:type "ammo" :x 3 :y 3 :count 6}]
         :quest {:stations #{}}
@@ -178,11 +178,12 @@
 (defn pickup-item [player-id item-type]
   (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
         items (:items @game-state)
-        item (first (filter #(and (= (:type %) item-type) (= (:x %) x) (= (:y %) y)) items))]
+        item (first (filter #(and (= (:type %) item-type) (= (:x %) x) (= (:y %) y)) items))
+        quantity (if (= item-type "ammo") (or (:count item) 1) 1)]
     (if item
       (do
         (dosync (alter game-state update :items (fn [lst] (remove #(= % item) lst)))
-                (alter game-state update-in [:players player-id :inventory] (fnil conj []) item-type))
+                (alter game-state update-in [:players player-id :inventory] (fnil into []) (repeat quantity item-type)))
         {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы подобрали " item-type)}]})
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
 
@@ -223,10 +224,16 @@
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не на подстанции"}]})))
 
 (defn activate-beacon [player-id]
-  ;; Упрощенная версия для прохождения тестов напарника
-  (dosync 
-   (alter game-state assoc :game-over true))
-  {:deliveries [{:recipients ["all"] :line "событие|миссия_завершена"}]})
+  (let [player-pos (get-player-pos player-id)
+        has-core? (some #{"core"} (get-in @game-state [:players player-id :inventory]))]
+    (if (and (= [(:x player-pos) (:y player-pos)] [27 27]) has-core?)
+      (do
+        (dosync
+         (alter game-state update-in [:players player-id :inventory]
+                (fn [inventory] (vec (remove #{"core"} inventory))))
+         (alter game-state assoc :game-over true :mission-status :completed))
+        {:deliveries [{:recipients ["all"] :line "событие|миссия_завершена"}]})
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы не у маяка или у вас нет ядра"}]})))
 
 ;; ==========================================
 ;; 6. ОБРАБОТКА КОМАНД (API)
