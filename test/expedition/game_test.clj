@@ -52,6 +52,38 @@
     (is (empty? (:items @g/game-state)))
     (is (re-find #"Инвентарь сохранён" (:line (first (:deliveries result)))))))
 
+(deftest test-attacking-defeated-enemy-returns-error
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc :enemies {})
+   (alter g/game-state assoc-in [:players "p1" :inventory] ["pistol" "ammo"]))
+
+  (let [result (g/handle-command "p1" "ударь core_guard")]
+    (is (= "ответ|ошибка|Враг не найден или уже побеждён"
+           (:line (first (:deliveries result)))))
+    (is (= ["pistol" "ammo"] (get-in @g/game-state [:players "p1" :inventory])))))
+
+(deftest test-death-message-identifies-attacker-and-position
+  (reset-state!)
+  (dosync (alter g/game-state assoc-in [:players "p1" :hp] 1))
+
+  (let [result (g/handle-command "p1" "w")
+        line (:line (last (:deliveries result)))]
+    (is (re-find #"guard.*\(1,2\)" line))
+    (is (re-find #"\(1,1\)" line))
+    (is (= 10 (get-in @g/game-state [:players "p1" :hp])))
+    (is (nil? (get-in @g/game-state [:players "p1" :death-cause])))))
+
+(deftest test-kill-message-includes-enemy-position
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc-in [:players "p1" :inventory] ["pistol" "ammo"])
+   (alter g/game-state assoc-in [:enemies "guard" :hp] 3))
+
+  (let [result (g/attack-enemy "p1" "guard")
+        line (:line (first (:deliveries result)))]
+    (is (re-find #"guard убит с помощью пистолет на клетке \(1,2\)" line))))
+
 (deftest test-second-player-starting-equipment
   (dosync (ref-set g/game-state initial-game-state))
   (dosync
@@ -63,6 +95,50 @@
 
   (is (some #{"pistol"} (get-in @g/game-state [:players "p2" :inventory])))
   (is (= 6 (count (filter #{"ammo"} (get-in @g/game-state [:players "p2" :inventory]))))))
+
+(deftest test-enemy-proximity-alert-once-per-entry
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc-in [:enemies "guard" :x] 5)
+   (alter g/game-state assoc-in [:enemies "guard" :y] 1))
+
+  (let [first-action (g/handle-command "p1" "d")
+        first-lines (map :line (:deliveries first-action))]
+    (is (some #(re-find #"guard.*\(4,1\)" %) first-lines)))
+
+  (let [while-visible (g/handle-command "p1" "d")]
+    (is (not-any? #(re-find #"guard.*\(4,1\)" (:line %))
+                  (:deliveries while-visible))))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 1 :y 8}))
+  (is (empty? (g/enemy-proximity-deliveries)))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 1 :y 1}))
+  (let [reentry (g/enemy-proximity-deliveries)]
+    (is (= 1 (count reentry)))
+    (is (re-find #"guard.*\(4,1\)" (:line (first reentry))))))
+
+(deftest test-wall-proximity-alert-once-per-entry
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 7 :y 4}))
+
+  (let [approach (g/handle-command "p1" "d")]
+    (is (some #(re-find #"\(9,4\)" (:line %)) (:deliveries approach))))
+
+  (is (empty? (g/wall-proximity-deliveries)))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 7 :y 4}))
+  (is (empty? (g/wall-proximity-deliveries)))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 8 :y 4}))
+  (let [reentry (g/wall-proximity-deliveries)]
+    (is (= 1 (count reentry)))
+    (is (re-find #"\(9,4\)" (:line (first reentry))))))
 
 ;; 3. Тест квеста (Дверь)
 (deftest test-quest-door

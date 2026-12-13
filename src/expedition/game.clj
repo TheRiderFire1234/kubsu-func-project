@@ -64,7 +64,8 @@
 (defn attack-enemy [player-id enemy-id]
   (let [p-pos (get-player-pos player-id)
         e-pos (get-in @game-state [:enemies enemy-id])
-        dist (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos))
+        dist (when e-pos
+               (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos)))
         inventory (get-in @game-state [:players player-id :inventory])
         ammo-count (count (filter #{"ammo"} inventory))
         
@@ -78,8 +79,14 @@
     (let [can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
           final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
       
-      (if (> dist (:range final-weapon))
+      (cond
+        (nil? e-pos)
+        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Враг не найден или уже побеждён"}]}
+
+        (> dist (:range final-weapon))
         {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
+
+        :else
         (dosync
          (when can-shoot?
            (alter game-state update-in [:players player-id :inventory] 
@@ -93,7 +100,7 @@
                (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
                (when (= enemy-id "core_guard")
                  (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
-               {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг убит с помощью " (:name final-weapon))}
+               {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг " enemy-id " убит с помощью " (:name final-weapon) " на клетке (" (:x e-pos) "," (:y e-pos) ")")}
                              {:recipients ["all"] :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
              {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon) " урона с помощью " (:name final-weapon))}]})))))))
 
@@ -115,10 +122,27 @@
 
 (defn handle-player-death [player-id]
   (dosync
-   (let [player (get-in @game-state [:players player-id])]
+   (let [player (get-in @game-state [:players player-id])
+         death-cause (:death-cause player)
+         death-message (if death-cause
+                         (str "Вас убил враг " (:enemy-id death-cause)
+                              " на клетке (" (:enemy-x death-cause) "," (:enemy-y death-cause)
+                              "). Вы погибли на клетке (" (:x player) "," (:y player)
+                              "). Инвентарь сохранён.")
+                         "Вы погибли и возродились в лагере! Инвентарь сохранён.")]
      (alter game-state assoc-in [:players player-id]
-            (assoc player :x 1 :y 1 :hp 10 :is-chatting false))
-     {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы погибли и возродились в лагере! Инвентарь сохранён."}]})))
+            (-> player
+                (assoc :x 1 :y 1 :hp 10 :is-chatting false)
+                (dissoc :death-cause)))
+     {:deliveries [{:recipients [player-id] :line (str "ответ|ошибка|" death-message)}]})))
+
+(defn damage-player [player-id enemy-id enemy-pos damage]
+  (let [hp (get-in @game-state [:players player-id :hp])]
+    (when (pos? hp)
+      (when (<= (- hp damage) 0)
+        (alter game-state assoc-in [:players player-id :death-cause]
+               {:enemy-id enemy-id :enemy-x (:x enemy-pos) :enemy-y (:y enemy-pos)}))
+      (alter game-state update-in [:players player-id :hp] - damage))))
 
 (defn move-enemies [acting-player-id]
   (dosync
@@ -143,7 +167,7 @@
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
                (if (= dist 1)
                  (do
-                   (alter game-state update-in [:players (key next-target) :hp] - dmg)
+                   (damage-player (key next-target) eid e-pos dmg)
                    (alter game-state update-in [:enemies eid :last-target] (constantly (key next-target))))
                  (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
                        ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
@@ -154,11 +178,60 @@
                    target-pos (val closest)
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
                (if (= dist 1)
-                 (alter game-state update-in [:players (key closest) :hp] - dmg)
+                 (damage-player (key closest) eid e-pos dmg)
                  (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
                        ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
                    (when-not (is-blocked? nx ny)
                      (alter game-state update-in [:enemies eid] assoc :x nx :y ny))))))))))))
+
+(defn enemy-proximity-deliveries []
+  (dosync
+   (let [players (:players @game-state)
+         enemies (:enemies @game-state)]
+     (vec
+      (mapcat
+       (fn [[player-id player]]
+         (let [visible-enemies (into #{}
+                                     (keep (fn [[enemy-id enemy-pos]]
+                                             (when (in-vision? (:x player) (:y player)
+                                                               (:x enemy-pos) (:y enemy-pos))
+                                               enemy-id))
+                                           enemies))
+               previous-visible (or (:visible-enemies player) #{})
+               newly-visible (sort (remove previous-visible visible-enemies))]
+           (alter game-state assoc-in [:players player-id :visible-enemies] visible-enemies)
+           (map (fn [enemy-id]
+                  (let [enemy-pos (get enemies enemy-id)]
+                    {:recipients [player-id]
+                     :line (str "ответ|ок|Враг рядом: " enemy-id " на клетке ("
+                                (:x enemy-pos) "," (:y enemy-pos) ")")}))
+                newly-visible)))
+       (sort-by key players))))))
+
+(defn adjacent-wall-cells [x y]
+  (into #{}
+        (keep (fn [[dx dy]]
+                (let [wall-x (+ x dx)
+                      wall-y (+ y dy)]
+                  (when (is-blocked? wall-x wall-y) [wall-x wall-y])))
+              [[-1 0] [1 0] [0 -1] [0 1]])))
+
+(defn wall-proximity-deliveries []
+  (dosync
+   (let [players (:players @game-state)]
+     (vec
+      (mapcat
+       (fn [[player-id player]]
+         (let [nearby-walls (adjacent-wall-cells (:x player) (:y player))
+               previous-walls (or (:visible-walls player) #{})
+               newly-visible (sort-by (juxt first second)
+                                       (remove previous-walls nearby-walls))]
+           (alter game-state assoc-in [:players player-id :visible-walls] nearby-walls)
+           (map (fn [[x y]]
+                  {:recipients [player-id]
+                   :line (str "ответ|ок|Стена рядом: клетка (" x "," y ")")})
+                newly-visible)))
+       (sort-by key players))))))
 
 ;; ==========================================
 ;; 5. ДВИЖЕНИЕ И ВЗАИМОДЕЙСТВИЕ
@@ -308,9 +381,12 @@
                        :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})]
           
           (move-enemies player-id)
-          (if (<= (get-in @game-state [:players player-id :hp]) 0)
-            (handle-player-death player-id)
-            result))))))
+          (let [proximity-alerts (into (enemy-proximity-deliveries)
+                                       (wall-proximity-deliveries))]
+            (if (<= (get-in @game-state [:players player-id :hp]) 0)
+              (update (handle-player-death player-id) :deliveries
+                      #(vec (concat proximity-alerts %)))
+              (update result :deliveries into proximity-alerts))))))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
@@ -337,9 +413,12 @@
       ;; 4. Успешное подключение
       :else
       (do
-        (dosync (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name name :is-chatting false}))
+        (dosync (alter game-state assoc-in [:players player-id]
+                       {:x 1 :y 1 :hp 10 :inventory [] :name name :is-chatting false
+                        :visible-enemies #{} :visible-walls (adjacent-wall-cells 1 1)}))
         {:player-id player-id
-         :deliveries [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]}))))
+         :deliveries (into [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]
+                           (enemy-proximity-deliveries))}))))
 
 (defn leave-player [player-id]
   (dosync
