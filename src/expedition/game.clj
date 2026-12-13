@@ -15,7 +15,6 @@
         :game-over false
         :mission-status :ongoing}))
 
-;; Вспомогательная функция для получения списка всех игроков
 (defn get-all-players []
   (vec (keys (:players @game-state))))
 
@@ -159,6 +158,48 @@
                         {:recipients (get-all-players) :line (str "событие|предмет_поднят|" player-id "|" item-type "|" x "|" y)}]})
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
 
+;; ИСПРАВЛЕННАЯ ПЕРЕДАЧА ПРЕДМЕТОВ
+(defn transfer-item [player-id item target-id]
+  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)
+        inv (get-in @game-state [:players player-id :inventory])
+        ;; Словарь перевода русских названий в английские
+        item-eng (cond
+                   (= item "пистолет") "pistol"
+                   (= item "винтовка") "rifle"
+                   (= item "дробовик") "shotgun"
+                   (= item "автомат") "smg"
+                   (= item "патроны") "ammo"
+                   (= item "аптечка") "medkit"
+                   (= item "предохранитель") "fuse"
+                   (= item "ядро") "core"
+                   :else item)]
+    (cond
+      (nil? t-pos) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок не найден"}]}
+      
+      :else
+      (let [dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))]
+        (cond
+          (> dist 1) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко"}]}
+          (not (some #{item-eng} inv)) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|У вас нет этого предмета"}]}
+          :else
+          (do
+            (dosync
+             (alter game-state update-in [:players player-id :inventory] 
+                    (fn [i] (let [idx (.indexOf i item-eng)] (vec (concat (subvec i 0 idx) (subvec i (inc idx)))))))
+             (alter game-state update-in [:players target-id :inventory] (fnil conj []) item-eng))
+            {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы передали " item)}
+                          {:recipients [target-id] :line (str "ответ|ок|Вы получили " item)}]}))))))
+
+;; ИСПРАВЛЕННОЕ ПРИВЕТСТВИЕ
+(defn greet-player [player-id target-id]
+  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)]
+    (if (nil? t-pos)
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок не найден"}]}
+      (let [dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))]
+        (if (<= dist 4)
+          {:deliveries [{:recipients [player-id target-id] :line (str "событие|приветствие|" player-id "|" target-id)}]}
+          {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко"}]})))))
+
 (defn activate-station [player-id station-id]
   (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
         inv (get-in @game-state [:players player-id :inventory]) has-fuse? (some #{"fuse"} inv)]
@@ -207,6 +248,16 @@
                        (= cmd "a") (move-player player-id "west")  
                        (= cmd "d") (move-player player-id "east")
                        
+                       ;; ПЕРЕДАЧА И ПРИВЕТСТВИЕ
+                       (str/starts-with? cmd "передай патроны ") 
+                       (let [parts (str/split cmd #" ")] (transfer-item player-id "ammo" (nth parts 3)))
+                       
+                       (str/starts-with? cmd "передай ") 
+                       (let [parts (str/split cmd #" ")] (transfer-item player-id (nth parts 1) (nth parts 2)))
+                       
+                       (str/starts-with? cmd "привет ") 
+                       (greet-player player-id (str/trim (subs cmd 7)))
+
                        (= cmd "установи предохранитель") 
                        (let [x (:x (get-player-pos player-id))] (if (= x 6) (activate-station player-id "A") (activate-station player-id "B")))
                        
