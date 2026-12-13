@@ -40,6 +40,30 @@
     (is (= 3 (get-in @g/game-state [:enemies "guard" :hp])) "Враг получил 3 урона от пистолета")
     (is (= 0 (count (filter #{"ammo"} (get-in @g/game-state [:players "p1" :inventory])))) "Патрон израсходован")))
 
+(deftest test-player-keeps-inventory-after-death
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge
+          {:x 8 :y 9 :hp 0 :inventory ["pistol" "ammo" "core"]}))
+
+  (let [result (g/handle-player-death "p1")
+        player (g/get-player-pos "p1")]
+    (is (= {:x 1 :y 1 :hp 10 :inventory ["pistol" "ammo" "core"]} player))
+    (is (empty? (:items @g/game-state)))
+    (is (re-find #"Инвентарь сохранён" (:line (first (:deliveries result)))))))
+
+(deftest test-second-player-starting-equipment
+  (dosync (ref-set g/game-state initial-game-state))
+  (dosync
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 4 :y 3 :hp 10 :inventory [] :name "Игрок 2" :is-chatting false}))
+
+  (g/pickup-item "p2" "pistol")
+  (g/pickup-item "p2" "ammo")
+
+  (is (some #{"pistol"} (get-in @g/game-state [:players "p2" :inventory])))
+  (is (= 6 (count (filter #{"ammo"} (get-in @g/game-state [:players "p2" :inventory]))))))
+
 ;; 3. Тест квеста (Дверь)
 (deftest test-quest-door
   (reset-state!)

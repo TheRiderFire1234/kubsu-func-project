@@ -10,7 +10,9 @@
         :enemies {"north_guard" {:x 5 :y 6 :hp 6 :dmg 1 :type "normal"}
                   "core_guard" {:x 15 :y 19 :hp 12 :dmg 1 :type "boss" :last-target nil}}
         :items [{:type "pistol" :x 3 :y 3}
-                {:type "ammo" :x 3 :y 3 :count 6}]
+                {:type "ammo" :x 3 :y 3 :count 6}
+                {:type "pistol" :x 4 :y 3}
+                {:type "ammo" :x 4 :y 3 :count 6}]
         :quest {:stations #{}}
         :game-over false})) ;; <--- НОВЫЙ ФЛАГ
 
@@ -113,11 +115,10 @@
 
 (defn handle-player-death [player-id]
   (dosync
-   (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
-         inv (get-in @game-state [:players player-id :inventory])]
-     (doseq [item inv] (alter game-state update :items conj {:type item :x x :y y}))
-     (alter game-state assoc-in [:players player-id] {:x 1 :y 1 :hp 10 :inventory [] :name (get-in @game-state [:players player-id :name]) :is-chatting false})
-     {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы погибли и возродились в лагере!"}]})))
+   (let [player (get-in @game-state [:players player-id])]
+     (alter game-state assoc-in [:players player-id]
+            (assoc player :x 1 :y 1 :hp 10 :is-chatting false))
+     {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Вы погибли и возродились в лагере! Инвентарь сохранён."}]})))
 
 (defn move-enemies [acting-player-id]
   (dosync
