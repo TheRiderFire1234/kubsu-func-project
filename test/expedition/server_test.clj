@@ -79,6 +79,15 @@
   [{:keys [^BufferedReader reader]}]
   (.readLine reader))
 
+(defn- drain-join-deliveries!
+  [client]
+  (loop [saw-view-end? false]
+    (let [line (read-line! client)
+          saw-view-end? (or saw-view-end? (= line "обзор|конец"))]
+      (when-not (and saw-view-end?
+                     (clojure.string/starts-with? line "событие|игрок_подключился|"))
+        (recur saw-view-end?)))))
+
 (deftest processes-lines-and-routes-game-deliveries
   (let [{:keys [api commands]} (game-api-fixture)
         instance (server/start-server 0 {:game-api api})
@@ -179,6 +188,7 @@
             id (second (clojure.string/split welcome #"\|"))]
         (reset! player-id id)
         (is (= (str "привет|" id "|Иван") welcome))
+        (drain-join-deliveries! client)
         (is (= {:x 1 :y 1 :hp 10 :inventory []}
                (game/get-player-pos id)))
         (send-line! client "d")
@@ -204,20 +214,29 @@
         second-id (atom nil)]
     (try
       (send-line! first-client "имя Иван")
-      (send-line! second-client "имя Мария")
-      (let [first-welcome (read-line! first-client)
-            second-welcome (read-line! second-client)]
+      (let [first-welcome (read-line! first-client)]
         (reset! first-id (second (clojure.string/split first-welcome #"\|")))
+        (is (= (str "привет|" @first-id "|Иван") first-welcome))
+        (drain-join-deliveries! first-client))
+
+      (send-line! second-client "имя Мария")
+      (let [second-welcome (read-line! second-client)]
         (reset! second-id (second (clojure.string/split second-welcome #"\|")))
         (is (not= @first-id @second-id))
-        (is (= (str "привет|" @first-id "|Иван") first-welcome))
-        (is (= (str "привет|" @second-id "|Мария") second-welcome)))
+        (is (= (str "привет|" @second-id "|Мария") second-welcome))
+        (drain-join-deliveries! second-client)
+        (is (clojure.string/starts-with?
+             (read-line! first-client)
+             "событие|игрок_подключился|")))
 
       (send-line! first-client "d")
       (is (= "ответ|ок|Вы переместились на 2,1"
              (read-line! first-client)))
       (is (= {:x 2 :y 1 :hp 10 :inventory []}
              (game/get-player-pos @first-id)))
+      (is (clojure.string/starts-with?
+           (read-line! second-client)
+           (str "событие|движение|" @first-id "|2|1")))
 
       (.close ^Socket (:socket first-client))
       (loop [attempt 0]
@@ -226,6 +245,9 @@
           (Thread/sleep 10)
           (recur (inc attempt))))
       (is (nil? (game/get-player-pos @first-id)))
+      (is (clojure.string/starts-with?
+           (read-line! second-client)
+           (str "событие|игрок_отключился|" @first-id)))
 
       (send-line! second-client "d")
       (is (= "ответ|ок|Вы переместились на 2,1"

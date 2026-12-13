@@ -68,7 +68,8 @@
   (dosync (alter g/game-state assoc-in [:players "p1" :hp] 1))
 
   (let [result (g/handle-command "p1" "w")
-        line (:line (last (:deliveries result)))]
+        line (some #(when (re-find #"Вас убил" (:line %)) (:line %))
+                   (:deliveries result))]
     (is (re-find #"guard.*\(1,2\)" line))
     (is (re-find #"\(1,1\)" line))
     (is (= 10 (get-in @g/game-state [:players "p1" :hp])))
