@@ -25,6 +25,108 @@
     (g/move-player "p1" "east")
     (is (= 2 (:x (g/get-player-pos "p1"))) "Игрок сдвинулся на восток")))
 
+(deftest test-guidance-is-shown-at-milestones-not-every-move
+  (dosync
+   (ref-set g/game-state initial-game-state)
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 1 :y 1 :hp 10 :inventory [] :name "Игрок" :is-chatting false}))
+
+  (let [hint (g/next-step-hint "p1")
+        result (g/handle-command "p1" "d")
+        movement-hint (some #(when (re-find #"Следующий шаг:" (:line %)) (:line %))
+                            (:deliveries result))]
+    (is (re-find #"пистолет" hint))
+    (is (re-find #"\(3,3\)" hint))
+    (is (nil? movement-hint)))
+
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 3 :y 3}))
+  (let [result (g/handle-command "p1" "подними пистолет")
+        pickup-hint (some #(when (re-find #"Следующий шаг:" (:line %)) (:line %))
+                          (:deliveries result))]
+    (is (re-find #"патроны" pickup-hint))
+    (is (re-find #"\(3,3\)" pickup-hint))))
+
+(deftest test-stepping-onto-loot-shows-pickup-command
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge
+          {:x 2 :y 3 :inventory ["pistol"]})
+   (alter g/game-state assoc :items
+          [{:type "ammo" :x 3 :y 3 :count 6}
+           {:type "medkit" :x 3 :y 3}]))
+
+  (let [result (g/handle-command "p1" "d")
+        loot-line (some #(when (re-find #"На этой клетке есть лут:" (:line %))
+                           (:line %))
+                        (:deliveries result))]
+    (is (re-find #"патроны \(6 шт\.\)" loot-line))
+    (is (re-find #"аптечка" loot-line))
+    (is (re-find #"подними патроны" loot-line))
+    (is (re-find #"подними аптечку" loot-line))))
+
+(deftest test-next-step-hint-follows-mission-objectives
+  (dosync
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 3 :y 10 :hp 10 :inventory ["pistol" "ammo"]
+           :name "Игрок" :is-chatting false})
+   (alter g/game-state assoc :items [{:type "fuse" :x 3 :y 10}]))
+  (is (re-find #"\(3,10\).*подними предохранитель" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1" :inventory] conj "fuse")
+   (alter g/game-state assoc :items [])
+   (alter g/game-state assoc-in [:enemies "north_guard"]
+          {:x 5 :y 6 :hp 6 :dmg 1 :type "normal"}))
+  (is (re-find #"north_guard" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1" :inventory] conj "fuse")
+   (alter g/game-state assoc :enemies {}))
+  (is (re-find #"подстанции A" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state assoc-in [:players "p1" :x] 6)
+   (alter g/game-state assoc-in [:players "p1" :y] 17)
+   (alter g/game-state assoc-in [:players "p1" :inventory]
+          ["pistol" "ammo" "fuse"])
+   (alter g/game-state assoc-in [:quest :stations] #{"A"}))
+  (is (re-find #"подстанции B" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state assoc-in [:players "p1" :x] 24)
+   (alter g/game-state assoc-in [:players "p1" :y] 17))
+  (is (re-find #"установи предохранитель" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state assoc-in [:quest :stations] #{"A" "B"})
+   (alter g/game-state assoc-in [:enemies "core_guard"]
+          {:x 15 :y 19 :hp 12 :dmg 1 :type "boss"}))
+  (is (re-find #"core_guard" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state assoc :enemies {})
+   (alter g/game-state assoc :items [{:type "core" :x 15 :y 19}]))
+  (is (re-find #"подними ядро" (g/next-step-hint "p1")))
+
+  (dosync
+   (alter g/game-state update-in [:players "p1" :inventory] conj "core")
+   (alter g/game-state assoc :items [])
+   (alter g/game-state assoc-in [:players "p1" :x] 27)
+   (alter g/game-state assoc-in [:players "p1" :y] 27))
+  (is (re-find #"активируй маяк" (g/next-step-hint "p1"))))
+
+(deftest test-fuse-guidance-shows-known-sources
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1" :inventory] into ["pistol" "ammo"])
+   (alter g/game-state assoc :items [])
+   (alter g/game-state assoc :enemies {}))
+
+  (let [hint (g/next-step-hint "p1")]
+    (is (re-find #"\(3,10\)" hint))
+    (is (re-find #"north_guard" hint))
+    (is (re-find #"\(5,6\)" hint))))
+
 ;; 2. Тест боя (кулаки и оружие)
 (deftest test-combat
   (reset-state!)
@@ -39,6 +141,64 @@
     (g/attack-enemy "p1" "guard") ;; Враг на (1,2), дистанция 1. 
     (is (= 3 (get-in @g/game-state [:enemies "guard" :hp])) "Враг получил 3 урона от пистолета")
     (is (= 0 (count (filter #{"ammo"} (get-in @g/game-state [:players "p1" :inventory])))) "Патрон израсходован")))
+
+(deftest test-player-combat-uses-weapon-range-and-ammo
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc :enemies {})
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 1 :y 1 :hp 10 :inventory ["pistol" "ammo"]
+           :name "Игрок 1" :is-chatting false})
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 4 :y 1 :hp 10 :inventory []
+           :name "Игрок 2" :is-chatting false}))
+
+  (let [result (g/handle-command "p1" "ударь p2")
+        lines (map :line (:deliveries result))]
+    (is (= 7 (get-in @g/game-state [:players "p2" :hp])))
+    (is (= ["pistol"] (get-in @g/game-state [:players "p1" :inventory])))
+    (is (some #(re-find #"Вы нанесли 3 урона игроку Игрок 2" %) lines))
+    (is (some #(re-find #"Игрок 1 нанёс вам 3 урона" %) lines)))
+
+  (dosync
+   (alter g/game-state update-in [:players "p2"] merge {:x 5 :y 1 :hp 10})
+   (alter g/game-state assoc-in [:players "p1" :inventory] ["pistol" "ammo"]))
+  (let [result (g/handle-command "p1" "ударь p2")]
+    (is (re-find #"Слишком далеко до игрока p2 на клетке \(5,1\)"
+                 (:line (first (:deliveries result)))))
+    (is (= ["pistol" "ammo"] (get-in @g/game-state [:players "p1" :inventory])))
+    (is (= 10 (get-in @g/game-state [:players "p2" :hp])))))
+
+(deftest test-player-combat-kill-respawns-victim-and-preserves-inventory
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc :enemies {})
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 4 :y 1 :hp 10 :inventory ["pistol" "ammo"]
+           :name "Атакующий" :is-chatting false})
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 1 :y 1 :hp 3 :inventory ["fuse" "pistol"]
+           :name "Цель" :is-chatting false}))
+
+  (let [result (g/handle-command "p1" "ударь p2")
+        lines (map :line (:deliveries result))
+        death-line (some #(when (re-find #"Вас убил игрок Атакующий" %) %) lines)]
+    (is (some #(re-find #"Вы убили игрока Цель" %) lines))
+    (is (re-find #"клетке \(4,1\)" death-line))
+    (is (= {:x 1 :y 1 :hp 10 :inventory ["fuse" "pistol"]}
+           (g/get-player-pos "p2")))))
+
+(deftest test-player-cannot-attack-self
+  (reset-state!)
+  (dosync
+   (alter g/game-state assoc :enemies {})
+   (alter g/game-state assoc-in [:players "p1" :inventory] ["pistol" "ammo"]))
+
+  (let [result (g/handle-command "p1" "ударь p1")]
+    (is (= "ответ|ошибка|Нельзя атаковать себя"
+           (:line (first (:deliveries result)))))
+    (is (= 10 (get-in @g/game-state [:players "p1" :hp])))
+    (is (= ["pistol" "ammo"] (get-in @g/game-state [:players "p1" :inventory])))))
 
 (deftest test-player-keeps-inventory-after-death
   (reset-state!)

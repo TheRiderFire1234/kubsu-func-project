@@ -65,6 +65,21 @@
 ;; ==========================================
 ;; 4. БОЙ, СМЕРТЬ И ИИ ВРАГОВ
 ;; ==========================================
+(defn- weapon-for [inventory]
+  (cond
+    (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
+    (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
+    (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
+    (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
+    :else {:name "кулаки" :dmg 1 :range 1}))
+
+(defn- consume-ammo! [player-id]
+  (alter game-state update-in [:players player-id :inventory]
+         (fn [inventory]
+           (let [index (.indexOf inventory "ammo")]
+             (vec (concat (subvec inventory 0 index)
+                          (subvec inventory (inc index))))))))
+
 (defn attack-enemy [player-id enemy-id]
   (dosync
    (let [p-pos (get-player-pos player-id)
@@ -73,12 +88,7 @@
                 (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos)))
          inventory (get-in @game-state [:players player-id :inventory])
          ammo-count (count (filter #{"ammo"} inventory))
-         weapon (cond
-                  (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
-                  (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
-                  (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
-                  (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
-                  :else {:name "кулаки" :dmg 1 :range 1})
+         weapon (weapon-for inventory)
          can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
          final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
      (cond
@@ -93,10 +103,7 @@
        :else
        (do
          (when can-shoot?
-           (alter game-state update-in [:players player-id :inventory]
-                  (fn [inv]
-                    (let [idx (.indexOf inv "ammo")]
-                      (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
+           (consume-ammo! player-id))
          (alter game-state update-in [:enemies enemy-id :hp] - (:dmg final-weapon))
          (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
            (if (<= new-hp 0)
@@ -148,7 +155,10 @@
    (let [player (get-in @game-state [:players player-id])
          death-cause (:death-cause player)
          death-message (if death-cause
-                         (str "Вас убил враг " (:enemy-id death-cause)
+                         (str "Вас убил "
+                              (if (= :player (:attacker-type death-cause))
+                                (str "игрок " (:attacker-name death-cause))
+                                (str "враг " (:enemy-id death-cause)))
                               " на клетке (" (:enemy-x death-cause) "," (:enemy-y death-cause)
                               "). Вы погибли на клетке (" (:x player) "," (:y player)
                               "). Инвентарь сохранён.")
@@ -168,6 +178,70 @@
         (alter game-state assoc-in [:players player-id :death-cause]
                {:enemy-id enemy-id :enemy-x (:x enemy-pos) :enemy-y (:y enemy-pos)}))
       (alter game-state update-in [:players player-id :hp] - damage))))
+
+(defn attack-player [player-id target-id]
+  (let [outcome
+        (dosync
+         (let [attacker (get-in @game-state [:players player-id])
+               target (get-in @game-state [:players target-id])
+               inventory (:inventory attacker)
+               ammo-count (count (filter #{"ammo"} inventory))
+               weapon (weapon-for inventory)
+               can-shoot? (and (not= "кулаки" (:name weapon)) (pos? ammo-count))
+               final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})
+               distance (when (and attacker target)
+                          (get-distance (:x attacker) (:y attacker)
+                                        (:x target) (:y target)))]
+           (cond
+             (nil? attacker) {:error "ответ|ошибка|Игрок не найден"}
+             (nil? target) {:error "ответ|ошибка|Игрок не найден"}
+             (= player-id target-id) {:error "ответ|ошибка|Нельзя атаковать себя"}
+             (not (pos? (:hp target))) {:error "ответ|ошибка|Игрок уже погиб"}
+             (> distance (:range final-weapon))
+             {:error (str "ответ|ошибка|Слишком далеко до игрока " target-id
+                          " на клетке (" (:x target) "," (:y target) ")")}
+             :else
+             (do
+               (when can-shoot?
+                 (consume-ammo! player-id))
+               (alter game-state update-in [:players target-id :hp] - (:dmg final-weapon))
+               (let [remaining-hp (get-in @game-state [:players target-id :hp])
+                     lethal? (<= remaining-hp 0)]
+                 (when lethal?
+                   (alter game-state assoc-in [:players target-id :death-cause]
+                          {:attacker-type :player
+                           :attacker-id player-id
+                           :attacker-name (:name attacker)
+                           :enemy-x (:x attacker)
+                           :enemy-y (:y attacker)}))
+                 {:attacker-name (:name attacker)
+                  :target-name (:name target)
+                  :target-x (:x target)
+                  :target-y (:y target)
+                  :damage (:dmg final-weapon)
+                  :weapon (:name final-weapon)
+                  :remaining-hp remaining-hp
+                  :lethal? lethal?})))))]
+    (if-let [error (:error outcome)]
+      {:deliveries [{:recipients [player-id] :line error}]}
+      (let [{:keys [attacker-name target-name target-x target-y damage weapon
+                    remaining-hp lethal?]} outcome
+            attacker-line (if lethal?
+                            (str "ответ|ок|Вы убили игрока " target-name
+                                 " с помощью " weapon " на клетке ("
+                                 target-x "," target-y ")")
+                            (str "ответ|ок|Вы нанесли " damage " урона игроку "
+                                 target-name " с помощью " weapon
+                                 ". Осталось здоровья: " remaining-hp))
+            deliveries (cond-> [{:recipients [player-id] :line attacker-line}]
+                         (not lethal?)
+                         (conj {:recipients [target-id]
+                                :line (str "ответ|ок|Игрок " attacker-name
+                                           " нанёс вам " damage " урона с помощью "
+                                           weapon ". Осталось здоровья: " remaining-hp)})
+                         lethal?
+                         (into (:deliveries (handle-player-death target-id))))]
+        {:deliveries deliveries}))))
 
 (defn move-enemies [acting-player-id]
   (dosync
@@ -254,6 +328,105 @@
                    :line (str "ответ|ок|Стена рядом: клетка (" x "," y ")")})
                 newly-visible)))
        (sort-by key players))))))
+
+(defn next-step-hint [player-id]
+  (let [player (get-in @game-state [:players player-id])
+        inventory (:inventory player)
+        items (:items @game-state)
+        enemies (:enemies @game-state)
+        stations (get-in @game-state [:quest :stations])
+        fuse-count (count (filter #{"fuse"} inventory))
+        fuses-needed (max 0 (- 2 (count stations)))
+        ammo-count (count (filter #{"ammo"} inventory))
+        weapon? (some #{"pistol" "rifle" "shotgun" "smg"} inventory)]
+    (cond
+      (= :completed (:mission-status @game-state))
+      "миссия пройдена."
+
+      (not weapon?)
+      (if-let [weapon (first (filter #(= "pistol" (:type %)) items))]
+        (str "дойди до клетки (" (:x weapon) "," (:y weapon)
+             ") и подними пистолет командой «подними пистолет».")
+        "найди оружие и подбери его.")
+
+      (zero? ammo-count)
+      (if-let [ammo (first (filter #(= "ammo" (:type %)) items))]
+        (str "дойди до клетки (" (:x ammo) "," (:y ammo)
+             ") и подними патроны командой «подними патроны».")
+        "найди патроны, чтобы использовать оружие.")
+
+      (< fuse-count fuses-needed)
+      (if-let [fuse (first (filter #(= "fuse" (:type %)) items))]
+        (str "дойди до клетки (" (:x fuse) "," (:y fuse)
+             ") и подними предохранитель командой «подними предохранитель».")
+        (if-let [[enemy-id enemy] (first (filter #(= "normal" (:type (val %))) enemies))]
+          (str "дойди до района врага " enemy-id " (сейчас он на клетке ("
+               (:x enemy) "," (:y enemy) ")), победи его командой «ударь "
+               enemy-id "» и подбери выпавший предохранитель.")
+          (if-let [[ally-id ally] (first (filter (fn [[other-id other-player]]
+                                                  (and (not= other-id player-id)
+                                                       (some #{"fuse"} (:inventory other-player))))
+                                                (:players @game-state)))]
+            (str "попроси игрока " (:name ally) " передать предохранитель командой «передай предохранитель "
+                 ally-id "».")
+            "проверь карту: предохранитель лежит на клетке (3,10). Второй выпадает из north_guard, который появляется на клетке (5,6); после убийства подбери предохранитель на клетке его гибели.")))
+
+      (not (contains? stations "A"))
+      "дойди до подстанции A на клетке (6,17) и установи предохранитель командой «установи предохранитель»."
+
+      (not (contains? stations "B"))
+      "дойди до подстанции B на клетке (24,17) и установи предохранитель командой «установи предохранитель»."
+
+      (get enemies "core_guard")
+      (let [boss (get enemies "core_guard")]
+        (str "пройди через открывшиеся ворота и победи core_guard в районе клетки ("
+             (:x boss) "," (:y boss) ") командой «ударь core_guard»."))
+
+      (some #(= "core" (:type %)) items)
+      (let [core (first (filter #(= "core" (:type %)) items))]
+        (str "дойди до клетки (" (:x core) "," (:y core)
+             ") и подними ядро командой «подними ядро»."))
+
+      :else
+      "дойди до маяка на клетке (27,27) и активируй его командой «активируй маяк».")))
+
+(def ^:private item-pickup-commands
+  {"pistol" "подними пистолет"
+   "ammo" "подними патроны"
+   "rifle" "подними винтовку"
+   "shotgun" "подними дробовик"
+   "smg" "подними автомат"
+   "fuse" "подними предохранитель"
+   "core" "подними ядро"
+   "medkit" "подними аптечку"})
+
+(def ^:private item-display-names
+  {"pistol" "пистолет"
+   "ammo" "патроны"
+   "rifle" "винтовка"
+   "shotgun" "дробовик"
+   "smg" "автомат"
+   "fuse" "предохранитель"
+   "core" "ядро"
+   "medkit" "аптечка"})
+
+(defn- loot-alert-delivery [player-id]
+  (let [player (get-in @game-state [:players player-id])
+        x (:x player)
+        y (:y player)
+        loot (filter #(and (= x (:x %)) (= y (:y %))) (:items @game-state))]
+    (when (seq loot)
+      (let [descriptions (map (fn [{:keys [type count]}]
+                                (str (get item-display-names type type)
+                                     (when (and (= type "ammo") count)
+                                       (str " (" count " шт.)"))))
+                              loot)
+            commands (distinct (keep #(get item-pickup-commands (:type %)) loot))]
+        {:recipients [player-id]
+         :line (str "ответ|ок|На этой клетке есть лут: "
+                    (clojure.string/join ", " descriptions)
+                    ". Для подбора введи: "
+                    (clojure.string/join ", " (map #(str "«" % "»") commands)))}))))
 
 ;; ==========================================
 ;; 5. ДВИЖЕНИЕ И ВЗАИМОДЕЙСТВИЕ
@@ -410,7 +583,11 @@
                        (do (dosync (alter game-state assoc-in [:players player-id :is-chatting] true))
                            {:deliveries [{:recipients [player-id] :line "чат|введите сообщение"}]})
 
-                       (str/starts-with? cmd "ударь ") (attack-enemy player-id (str/trim (subs cmd 6)))
+                       (str/starts-with? cmd "ударь ")
+                       (let [target-id (str/trim (subs cmd 6))]
+                         (if (contains? (:players @game-state) target-id)
+                           (attack-player player-id target-id)
+                           (attack-enemy player-id target-id)))
                        (str/starts-with? cmd "атакуй ") (attack-direction player-id (str/trim (subs cmd 7)))
 
                        (= cmd "w") (move-player player-id "north") 
@@ -467,11 +644,26 @@
           
           (move-enemies player-id)
           (let [proximity-alerts (into (enemy-proximity-deliveries)
-                                       (wall-proximity-deliveries))]
-            (if (<= (get-in @game-state [:players player-id :hp]) 0)
+                                       (wall-proximity-deliveries))
+                player-dead? (<= (get-in @game-state [:players player-id :hp]) 0)
+                progression-made? (some (fn [{:keys [line]}]
+                                          (or (str/starts-with? line "ответ|ок|Вы подобрали ")
+                                              (str/starts-with? line "ответ|ок|Подстанция включена!")
+                                              (str/includes? line " убит с помощью ")))
+                                        (:deliveries result))
+                moved-successfully? (some #(str/starts-with? (:line %) "ответ|ок|Вы переместились на ")
+                                          (:deliveries result))
+                loot-alerts (when (and moved-successfully? (not player-dead?))
+                              (if-let [alert (loot-alert-delivery player-id)] [alert]))
+                hint-deliveries (when (and progression-made? (not player-dead?))
+                                  [{:recipients [player-id]
+                                    :line (str "ответ|ок|Следующий шаг: "
+                                               (next-step-hint player-id))}])]
+            (if player-dead?
               (update (handle-player-death player-id) :deliveries
                       #(vec (concat proximity-alerts %)))
-              (update result :deliveries into proximity-alerts))))))))
+              (update result :deliveries into
+                      (concat proximity-alerts loot-alerts hint-deliveries)))))))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА
@@ -500,6 +692,8 @@
               v-dels (map (fn [line] {:recipients [player-id] :line line}) v-lines)
               deliveries (concat
                           [{:recipients [player-id] :line (str "привет|" player-id "|" name)}]
+                          [{:recipients [player-id]
+                            :line (str "ответ|ок|Следующий шаг: " (next-step-hint player-id))}]
                           v-dels
                           [{:recipients (get-all-players)
                             :line (str "событие|игрок_подключился|" player-id "|" name "|1|1")}]

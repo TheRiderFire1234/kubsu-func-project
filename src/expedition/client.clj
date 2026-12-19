@@ -50,12 +50,19 @@
   [^LineReader reader key widget]
   (.bind (.get (.getKeyMaps reader) LineReader/MAIN) widget key))
 
+(defn- display-server-line? [line]
+  (not (or (str/starts-with? line "видимая_клетка|")
+           (str/starts-with? line "событие|движение|")
+           (= line "обзор|начало")
+           (= line "обзор|конец"))))
+
 (defn- read-server!
   [^LineReader reader ^BufferedReader input running]
   (try
     (loop []
       (when-let [line (.readLine input)]
-        (.printAbove reader line)
+        (when (display-server-line? line)
+          (.printAbove reader line))
         (recur)))
     (catch IOException e
       (when @running
