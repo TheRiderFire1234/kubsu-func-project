@@ -149,6 +149,32 @@
     (is (= 1 (count reentry)))
     (is (re-find #"guard.*\(4,1\)" (:line (first reentry))))))
 
+(deftest test-enemy-location-is-reported-and-does-not-overlap-player
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge
+          {:x 4 :y 11 :inventory ["pistol" "ammo" "ammo"] :visible-enemies #{}})
+   (alter g/game-state update-in [:enemies "guard"] merge
+          {:x 6 :y 12 :hp 6}))
+
+  (let [approach (g/handle-command "p1" "d")
+        enemy (get-in @g/game-state [:enemies "guard"])
+        alert (some #(when (re-find #"Враг рядом: guard" (:line %)) (:line %))
+                    (:deliveries approach))]
+    (is (= {:x 5 :y 12} (select-keys enemy [:x :y])))
+    (is (not= (select-keys (g/get-player-pos "p1") [:x :y])
+              (select-keys enemy [:x :y])))
+    (is (re-find #"guard на клетке \(5,12\)" alert)))
+
+  (let [hit (g/handle-command "p1" "ударь guard")
+        hit-line (:line (first (:deliveries hit)))]
+    (is (re-find #"Враг guard на клетке \(5,12\)" hit-line)))
+
+  (let [kill (g/handle-command "p1" "ударь guard")
+        kill-line (:line (first (:deliveries kill)))]
+    (is (re-find #"guard убит с помощью пистолет на клетке \(5,12\)" kill-line))
+    (is (= {:x 5 :y 11} (select-keys (g/get-player-pos "p1") [:x :y])))))
+
 (deftest test-wall-proximity-alert-once-per-entry
   (reset-state!)
   (dosync

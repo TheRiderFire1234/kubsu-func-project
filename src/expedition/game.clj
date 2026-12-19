@@ -66,33 +66,37 @@
 ;; 4. БОЙ, СМЕРТЬ И ИИ ВРАГОВ
 ;; ==========================================
 (defn attack-enemy [player-id enemy-id]
-  (let [p-pos (get-player-pos player-id)
-        e-pos (get-in @game-state [:enemies enemy-id])
-        dist (when e-pos
-               (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos)))
-        inventory (get-in @game-state [:players player-id :inventory])
-        ammo-count (count (filter #{"ammo"} inventory))
-        
-        weapon (cond
-                 (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
-                 (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
-                 (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
-                 (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
-                 :else {:name "кулаки" :dmg 1 :range 1})]
-    (let [can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
-          final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
-      (cond
-        (nil? e-pos)
-        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Враг не найден или уже побеждён"}]}
+  (dosync
+   (let [p-pos (get-player-pos player-id)
+         e-pos (get-in @game-state [:enemies enemy-id])
+         dist (when e-pos
+                (get-distance (:x p-pos) (:y p-pos) (:x e-pos) (:y e-pos)))
+         inventory (get-in @game-state [:players player-id :inventory])
+         ammo-count (count (filter #{"ammo"} inventory))
+         weapon (cond
+                  (some #{"shotgun"} inventory) {:name "дробовик" :dmg 5 :range 2}
+                  (some #{"rifle"} inventory)   {:name "винтовка" :dmg 4 :range 4}
+                  (some #{"pistol"} inventory)  {:name "пистолет" :dmg 3 :range 3}
+                  (some #{"smg"} inventory)     {:name "автомат" :dmg 2 :range 4}
+                  :else {:name "кулаки" :dmg 1 :range 1})
+         can-shoot? (and (not= (:name weapon) "кулаки") (> ammo-count 0))
+         final-weapon (if can-shoot? weapon {:name "кулаки" :dmg 1 :range 1})]
+     (cond
+       (nil? e-pos)
+       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Враг не найден или уже побеждён"}]}
 
-        (> dist (:range final-weapon))
-        {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Слишком далеко"}]}
+       (> dist (:range final-weapon))
+       {:deliveries [{:recipients [player-id]
+                      :line (str "ответ|ошибка|Слишком далеко до врага " enemy-id
+                                 " на клетке (" (:x e-pos) "," (:y e-pos) ")")}]}
 
-        :else
-        (dosync
+       :else
+       (do
          (when can-shoot?
-           (alter game-state update-in [:players player-id :inventory] 
-                  (fn [inv] (let [idx (.indexOf inv "ammo")] (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
+           (alter game-state update-in [:players player-id :inventory]
+                  (fn [inv]
+                    (let [idx (.indexOf inv "ammo")]
+                      (vec (concat (subvec inv 0 idx) (subvec inv (inc idx))))))))
          (alter game-state update-in [:enemies enemy-id :hp] - (:dmg final-weapon))
          (let [new-hp (get-in @game-state [:enemies enemy-id :hp])]
            (if (<= new-hp 0)
@@ -105,7 +109,23 @@
                  (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
                {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг " enemy-id " убит с помощью " (:name final-weapon) " на клетке (" (:x e-pos) "," (:y e-pos) ")")}
                              {:recipients (get-all-players) :line (str "событие|враг_побеждён|" enemy-id "|" (:x e-pos) "|" (:y e-pos))}]})
-             {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon) " урона с помощью " (:name final-weapon))}]})))))))
+             {:deliveries [{:recipients [player-id]
+                            :line (str "ответ|ок|Вы нанесли " (:dmg final-weapon)
+                                       " урона с помощью " (:name final-weapon)
+                                       ". Враг " enemy-id " на клетке ("
+                                       (:x e-pos) "," (:y e-pos) ")")}]})))))))
+
+(defn next-enemy-position [enemy-pos target-pos]
+  (let [ex (:x enemy-pos)
+        ey (:y enemy-pos)
+        tx (:x target-pos)
+        ty (:y target-pos)
+        x-move (when (not= ex tx) {:x (if (< ex tx) (inc ex) (dec ex)) :y ey})
+        y-move (when (not= ey ty) {:x ex :y (if (< ey ty) (inc ey) (dec ey))})
+        candidates (if (>= (Math/abs (- tx ex)) (Math/abs (- ty ey)))
+                     [x-move y-move]
+                     [y-move x-move])]
+    (first (filter #(and % (not (is-blocked? (:x %) (:y %)))) candidates))))
 
 (defn attack-direction [player-id direction]
   (let [p-pos (get-player-pos player-id)
@@ -170,24 +190,21 @@
                                  (first sorted-targets))
                    target-pos (val next-target)
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
-               (if (= dist 1)
+               (if (<= dist 1)
                  (do
                    (damage-player (key next-target) eid e-pos dmg)
                    (alter game-state update-in [:enemies eid :last-target] (constantly (key next-target))))
-                 (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
-                       ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
-                   (when-not (is-blocked? nx ny)
-                     (alter game-state update-in [:enemies eid] assoc :x nx :y ny :last-target (key next-target))))))
+                 (when-let [next-pos (next-enemy-position e-pos target-pos)]
+                   (alter game-state update-in [:enemies eid]
+                          merge next-pos {:last-target (key next-target)}))))
              
              (let [closest (first (sort-by #(get-distance ex ey (:x (val %)) (:y (val %))) visible-targets))
                    target-pos (val closest)
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
-               (if (= dist 1)
+               (if (<= dist 1)
                  (damage-player (key closest) eid e-pos dmg)
-                 (let [nx (cond (< ex (:x target-pos)) (inc ex) (> ex (:x target-pos)) (dec ex) :else ex)
-                       ny (cond (< ey (:y target-pos)) (inc ey) (> ey (:y target-pos)) (dec ey) :else ey)]
-                   (when-not (is-blocked? nx ny)
-                     (alter game-state update-in [:enemies eid] assoc :x nx :y ny))))))))))))
+                 (when-let [next-pos (next-enemy-position e-pos target-pos)]
+                   (alter game-state update-in [:enemies eid] merge next-pos)))))))))))
 
 (defn enemy-proximity-deliveries []
   (dosync
