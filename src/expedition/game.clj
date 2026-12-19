@@ -12,7 +12,8 @@
         :items [{:type "pistol" :x 3 :y 3}
                 {:type "ammo" :x 3 :y 3 :count 6}
                 {:type "pistol" :x 4 :y 3}
-                {:type "ammo" :x 4 :y 3 :count 6}]
+                {:type "ammo" :x 4 :y 3 :count 6}
+                {:type "fuse" :x 3 :y 10}]
         :quest {:stations #{}}
         :game-over false
         :mission-status :ongoing}))
@@ -98,6 +99,8 @@
              (do
                (alter game-state update :enemies dissoc enemy-id)
                (alter game-state update :items conj {:type "ammo" :x (:x e-pos) :y (:y e-pos) :count (if (= enemy-id "core_guard") 10 4)})
+               (when (= enemy-id "north_guard")
+                 (alter game-state update :items conj {:type "fuse" :x (:x e-pos) :y (:y e-pos)}))
                (when (= enemy-id "core_guard")
                  (alter game-state update :items conj {:type "core" :x (:x e-pos) :y (:y e-pos)}))
                {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Враг " enemy-id " убит с помощью " (:name final-weapon) " на клетке (" (:x e-pos) "," (:y e-pos) ")")}
@@ -341,7 +344,11 @@
     (if (or (and (= x 6) (= y 17)) (and (= x 24) (= y 17)))
       (if has-fuse?
         (do (dosync (alter game-state update-in [:quest :stations] conj station-id)
-                    (alter game-state update-in [:players player-id :inventory] (fn [inv] (remove #{"fuse"} inv))))
+                    (alter game-state update-in [:players player-id :inventory]
+                           (fn [inventory]
+                             (let [index (.indexOf inventory "fuse")]
+                               (vec (concat (subvec inventory 0 index)
+                                            (subvec inventory (inc index))))))))
             {:deliveries [{:recipients [player-id] :line "ответ|ок|Подстанция включена!"}
                           {:recipients (get-all-players) :line (str "событие|подстанция_включена|" station-id)}]})
         {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Нет предохранителя"}]})
@@ -421,6 +428,7 @@
                        (= cmd "подними винтовку") (pickup-item player-id "rifle")
                        (= cmd "подними дробовик") (pickup-item player-id "shotgun")
                        (= cmd "подними автомат") (pickup-item player-id "smg")
+                       (= cmd "подними предохранитель") (pickup-item player-id "fuse")
                        (= cmd "подними ядро") (pickup-item player-id "core")
                        (= cmd "подними аптечку") (pickup-item player-id "medkit")
                        

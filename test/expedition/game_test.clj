@@ -97,6 +97,34 @@
   (is (some #{"pistol"} (get-in @g/game-state [:players "p2" :inventory])))
   (is (= 6 (count (filter #{"ammo"} (get-in @g/game-state [:players "p2" :inventory]))))))
 
+(deftest test-fuses-can-be-collected-and-activate-both-stations
+  (dosync (ref-set g/game-state initial-game-state))
+  (dosync
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 5 :y 5 :hp 10 :inventory ["pistol" "ammo" "ammo"]
+           :name "Игрок" :is-chatting false})
+   (alter g/game-state assoc-in [:enemies "north_guard" :hp] 3))
+
+  (g/attack-enemy "p1" "north_guard")
+  (g/attack-enemy "p1" "north_guard")
+  (is (= 2 (count (filter #(= "fuse" (:type %)) (:items @g/game-state)))))
+
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 3 :y 10}))
+  (g/handle-command "p1" "подними предохранитель")
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 5 :y 6}))
+  (g/handle-command "p1" "подними предохранитель")
+  (is (= 2 (count (filter #{"fuse"} (get-in @g/game-state [:players "p1" :inventory])))))
+
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 6 :y 17}))
+  (let [result (g/activate-station "p1" "A")]
+    (is (= "ответ|ок|Подстанция включена!" (:line (first (:deliveries result)))))
+    (is (= #{"A"} (get-in @g/game-state [:quest :stations]))))
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 24 :y 17}))
+  (let [result (g/activate-station "p1" "B")]
+    (is (= "ответ|ок|Подстанция включена!" (:line (first (:deliveries result)))))
+    (is (= #{"A" "B"} (get-in @g/game-state [:quest :stations]))))
+  (is (false? (g/is-blocked? 15 17))))
+
 (deftest test-enemy-proximity-alert-once-per-entry
   (reset-state!)
   (dosync
