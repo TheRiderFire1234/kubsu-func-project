@@ -141,6 +141,37 @@
     (is (= 1 (count reentry)))
     (is (re-find #"\(9,4\)" (:line (first reentry))))))
 
+(deftest test-transfer-ammo-count-and-validation
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge
+          {:x 5 :y 5 :inventory ["ammo" "ammo" "ammo" "ammo"]})
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 5 :y 6 :hp 10 :inventory [] :name "Игрок 2" :is-chatting false}))
+
+  (g/handle-command "p1" "передай патроны 3 p2")
+  (is (= ["ammo"] (get-in @g/game-state [:players "p1" :inventory])))
+  (is (= ["ammo" "ammo" "ammo"] (get-in @g/game-state [:players "p2" :inventory])))
+
+  (let [insufficient (g/handle-command "p1" "передай патроны 2 p2")
+        malformed (g/handle-command "p1" "передай патроны nope p2")]
+    (is (re-find #"недостаточно" (:line (first (:deliveries insufficient)))))
+    (is (re-find #"Формат" (:line (first (:deliveries malformed)))))
+    (is (= ["ammo"] (get-in @g/game-state [:players "p1" :inventory])))
+    (is (= ["ammo" "ammo" "ammo"] (get-in @g/game-state [:players "p2" :inventory])))))
+
+(deftest test-transfer-russian-item-name
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge
+          {:x 5 :y 5 :inventory ["pistol"]})
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 5 :y 6 :hp 10 :inventory [] :name "Игрок 2" :is-chatting false}))
+
+  (g/handle-command "p1" "передай пистолет p2")
+  (is (empty? (get-in @g/game-state [:players "p1" :inventory])))
+  (is (= ["pistol"] (get-in @g/game-state [:players "p2" :inventory]))))
+
 ;; 3. Тест квеста (Дверь)
 (deftest test-quest-door
   (reset-state!)

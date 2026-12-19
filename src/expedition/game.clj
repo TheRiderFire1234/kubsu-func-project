@@ -17,7 +17,6 @@
         :game-over false
         :mission-status :ongoing}))
 
-;; Вспомогательная функция для получения списка всех игроков
 (defn get-all-players []
   (vec (keys (:players @game-state))))
 
@@ -273,29 +272,68 @@
                        :line (str "событие|предмет_поднят|" player-id "|" item-type "|" x "|" y)}]})
       {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Здесь нет такого предмета"}]})))
 
-(defn transfer-item [player-id item target-id]
-  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)
-        dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))
-        inv (get-in @game-state [:players player-id :inventory])]
-    (cond
-      (nil? t-pos) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок не найден"}]}
-      (> dist 1) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко"}]}
-      (not (some #{item} inv)) {:deliveries [{:recipients [player-id] :line "ответ|ошибка|У вас нет этого предмета"}]}
-      :else
-      (do
-        (dosync
-         (alter game-state update-in [:players player-id :inventory] 
-                (fn [i] (let [idx (.indexOf i item)] (vec (concat (subvec i 0 idx) (subvec i (inc idx)))))))
-         (alter game-state update-in [:players target-id :inventory] (fnil conj []) item))
-        {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы передали " item)}
-                      {:recipients [target-id] :line (str "ответ|ок|Вы получили " item)}]}))))
+(defn transfer-item
+  ([player-id item target-id]
+   (transfer-item player-id item target-id 1))
+  ([player-id item target-id quantity]
+   (let [item-eng (case item
+                    "пистолет" "pistol"
+                    "винтовка" "rifle"
+                    "дробовик" "shotgun"
+                    "автомат" "smg"
+                    "патроны" "ammo"
+                    "аптечка" "medkit"
+                    "предохранитель" "fuse"
+                    "ядро" "core"
+                    item)
+         outcome
+         (dosync
+          (let [p-pos (get-in @game-state [:players player-id])
+                t-pos (get-in @game-state [:players target-id])
+                inventory (:inventory p-pos)
+                item-count (count (filter #{item-eng} inventory))]
+            (cond
+              (nil? p-pos) :player-not-found
+              (nil? t-pos) :target-not-found
+              (not (and (integer? quantity) (pos? quantity))) :invalid-quantity
+              (and (not= item-eng "ammo") (> quantity 1)) :multiple-non-ammo-items
+              (> (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos)) 1) :too-far
+              (> quantity item-count) (if (zero? item-count) :item-not-found :insufficient-items)
+              :else
+              (do
+                (alter game-state update-in [:players player-id :inventory]
+                       (fn [items]
+                         (loop [items items, to-remove quantity, kept []]
+                           (if (empty? items)
+                             kept
+                             (if (and (pos? to-remove) (= item-eng (first items)))
+                               (recur (rest items) (dec to-remove) kept)
+                               (recur (rest items) to-remove (conj kept (first items))))))))
+                (alter game-state update-in [:players target-id :inventory]
+                       (fnil into []) (repeat quantity item-eng))
+                :ok))))]
+     (if (= :ok outcome)
+       {:deliveries [{:recipients [player-id] :line (str "ответ|ок|Вы передали " quantity " " item)}
+                     {:recipients [target-id] :line (str "ответ|ок|Вы получили " quantity " " item)}]}
+       {:deliveries
+        [{:recipients [player-id]
+          :line (case outcome
+                  :player-not-found "ответ|ошибка|Игрок не найден"
+                  :target-not-found "ответ|ошибка|Игрок не найден"
+                  :invalid-quantity "ответ|ошибка|Количество должно быть положительным числом"
+                  :multiple-non-ammo-items "ответ|ошибка|Можно передать только один предмет"
+                  :too-far "ответ|ошибка|Игрок слишком далеко"
+                  :insufficient-items "ответ|ошибка|У вас недостаточно предметов"
+                  "ответ|ошибка|У вас нет этого предмета")}]}))))
 
 (defn greet-player [player-id target-id]
-  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)
-        dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))]
-    (if (and t-pos (<= dist 4))
-      {:deliveries [{:recipients [player-id target-id] :line (str "событие|приветствие|" player-id "|" target-id)}]}
-      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко или не найден"}]})))
+  (let [p-pos (get-player-pos player-id) t-pos (get-player-pos target-id)]
+    (if (nil? t-pos)
+      {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок не найден"}]}
+      (let [dist (get-distance (:x p-pos) (:y p-pos) (:x t-pos) (:y t-pos))]
+        (if (<= dist 4)
+          {:deliveries [{:recipients [player-id target-id] :line (str "событие|приветствие|" player-id "|" target-id)}]}
+          {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Игрок слишком далеко"}]})))))
 
 (defn activate-station [player-id station-id]
   (let [p-pos (get-player-pos player-id) x (:x p-pos) y (:y p-pos)
@@ -356,11 +394,21 @@
                        (= cmd "a") (move-player player-id "west")  
                        (= cmd "d") (move-player player-id "east")
                        
-                       (str/starts-with? cmd "передай патроны ") 
-                       (let [parts (str/split cmd #" ")] (transfer-item player-id "ammo" (nth parts 3)))
+                       ;; ПЕРЕДАЧА И ПРИВЕТСТВИЕ
+                       (str/starts-with? cmd "передай патроны ")
+                       (let [[_ _ quantity target-id & extra] (str/split cmd #"\s+")
+                             amount (when (and target-id (empty? extra)) (parse-long quantity))]
+                         (if (and amount (pos? amount))
+                           (transfer-item player-id "ammo" target-id amount)
+                           {:deliveries [{:recipients [player-id]
+                                          :line "ответ|ошибка|Формат: передай патроны <количество> <player-id>"}]}))
                        
-                       (str/starts-with? cmd "передай ") 
-                       (let [parts (str/split cmd #" ")] (transfer-item player-id (nth parts 1) (nth parts 2)))
+                       (str/starts-with? cmd "передай ")
+                       (let [parts (str/split cmd #"\s+")]
+                         (if (= 3 (count parts))
+                           (transfer-item player-id (nth parts 1) (nth parts 2))
+                           {:deliveries [{:recipients [player-id]
+                                          :line "ответ|ошибка|Формат: передай <предмет> <player-id>"}]}))
                        
                        (str/starts-with? cmd "привет ") 
                        (greet-player player-id (str/trim (subs cmd 7)))
