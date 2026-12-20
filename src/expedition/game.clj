@@ -13,7 +13,9 @@
                 {:type "ammo" :x 3 :y 3 :count 6}
                 {:type "pistol" :x 4 :y 3}
                 {:type "ammo" :x 4 :y 3 :count 6}
-                {:type "fuse" :x 3 :y 10}]
+                {:type "fuse" :x 3 :y 10}
+                {:type "medkit" :x 3 :y 17}
+                {:type "medkit" :x 26 :y 17}]
         :quest {:stations #{}}
         :game-over false
         :mission-status :ongoing}))
@@ -179,6 +181,13 @@
                {:enemy-id enemy-id :enemy-x (:x enemy-pos) :enemy-y (:y enemy-pos)}))
       (alter game-state update-in [:players player-id :hp] - damage))))
 
+(defn- enemy-attack-delivery [player-id enemy-id enemy-pos damage]
+  (damage-player player-id enemy-id enemy-pos damage)
+  {:recipients [player-id]
+   :line (str "ответ|ок|Враг " enemy-id " нанёс вам " damage
+              " урона. Осталось здоровья: "
+              (get-in @game-state [:players player-id :hp]))})
+
 (defn attack-player [player-id target-id]
   (let [outcome
         (dosync
@@ -246,7 +255,8 @@
 (defn move-enemies [acting-player-id]
   (dosync
    (let [enemies (:enemies @game-state)
-         players (:players @game-state)]
+         players (:players @game-state)
+         attack-deliveries (volatile! [])]
      (doseq [[eid e-pos] enemies]
        (let [ex (:x e-pos) ey (:y e-pos)
              e-type (:type e-pos)
@@ -266,7 +276,8 @@
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
                (if (<= dist 1)
                  (do
-                   (damage-player (key next-target) eid e-pos dmg)
+                   (vswap! attack-deliveries conj
+                           (enemy-attack-delivery (key next-target) eid e-pos dmg))
                    (alter game-state update-in [:enemies eid :last-target] (constantly (key next-target))))
                  (when-let [next-pos (next-enemy-position e-pos target-pos)]
                    (alter game-state update-in [:enemies eid]
@@ -276,9 +287,11 @@
                    target-pos (val closest)
                    dist (get-distance ex ey (:x target-pos) (:y target-pos))]
                (if (<= dist 1)
-                 (damage-player (key closest) eid e-pos dmg)
+                 (vswap! attack-deliveries conj
+                         (enemy-attack-delivery (key closest) eid e-pos dmg))
                  (when-let [next-pos (next-enemy-position e-pos target-pos)]
-                   (alter game-state update-in [:enemies eid] merge next-pos)))))))))))
+                   (alter game-state update-in [:enemies eid] merge next-pos))))))))
+     @attack-deliveries)))
 
 (defn enemy-proximity-deliveries []
   (dosync
@@ -642,8 +655,8 @@
                        (= cmd "активируй маяк") (activate-beacon player-id)
                        :else {:deliveries [{:recipients [player-id] :line "ответ|ошибка|Неизвестная команда"}]})]
           
-          (move-enemies player-id)
-          (let [proximity-alerts (into (enemy-proximity-deliveries)
+          (let [enemy-deliveries (move-enemies player-id)
+                proximity-alerts (into (enemy-proximity-deliveries)
                                        (wall-proximity-deliveries))
                 player-dead? (<= (get-in @game-state [:players player-id :hp]) 0)
                 progression-made? (some (fn [{:keys [line]}]
@@ -661,9 +674,9 @@
                                                (next-step-hint player-id))}])]
             (if player-dead?
               (update (handle-player-death player-id) :deliveries
-                      #(vec (concat proximity-alerts %)))
+                      #(vec (concat enemy-deliveries proximity-alerts %)))
               (update result :deliveries into
-                      (concat proximity-alerts loot-alerts hint-deliveries)))))))))
+                      (concat enemy-deliveries proximity-alerts loot-alerts hint-deliveries)))))))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА

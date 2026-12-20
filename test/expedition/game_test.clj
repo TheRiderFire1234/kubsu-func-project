@@ -25,6 +25,29 @@
     (g/move-player "p1" "east")
     (is (= 2 (:x (g/get-player-pos "p1"))) "Игрок сдвинулся на восток")))
 
+(deftest test-enemy-damage-is-reported-to-player
+  (reset-state!)
+  (let [result (g/handle-command "p1" "ударь guard")
+        damage-line (some #(when (re-find #"Враг guard нанёс вам 1 урона" (:line %))
+                             (:line %))
+                          (:deliveries result))]
+    (is (= 9 (get-in @g/game-state [:players "p1" :hp])))
+    (is (re-find #"Осталось здоровья: 9" damage-line))))
+
+(deftest test-medkits-are-placed-and-pickable
+  (dosync
+   (ref-set g/game-state initial-game-state)
+   (alter g/game-state assoc-in [:players "p1"]
+          {:x 3 :y 17 :hp 10 :inventory [] :name "Игрок" :is-chatting false}))
+
+  (is (= [[3 17] [26 17]]
+         (mapv (juxt :x :y)
+               (filter #(= "medkit" (:type %)) (:items @g/game-state)))))
+  (g/pickup-item "p1" "medkit")
+  (dosync (alter g/game-state update-in [:players "p1"] merge {:x 26 :y 17}))
+  (g/pickup-item "p1" "medkit")
+  (is (= ["medkit" "medkit"] (get-in @g/game-state [:players "p1" :inventory]))))
+
 (deftest test-guidance-is-shown-at-milestones-not-every-move
   (dosync
    (ref-set g/game-state initial-game-state)
