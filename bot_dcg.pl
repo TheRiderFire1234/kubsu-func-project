@@ -3,6 +3,7 @@
             serialize_command/2
           ]).
 
+% Разбор строк сервера в термы Prolog и сериализация команд обратно в строки.
 :- use_module(library(error)).
 :- use_module(library(dcg/basics), [eos//0]).
 
@@ -60,6 +61,8 @@ server_message([ответ, Status0, Message0], reply(Status, Message)) :-
     response_status(Status0, Status),
     atom_field(Message0, Message).
 server_message([чат, введите_сообщение], chat_prompt) :-
+    !.
+server_message([чат, 'введите сообщение'], chat_prompt) :-
     !.
 server_message([чат, Id0, Name0, Message0], chat(Id, Name, Message)) :-
     !,
@@ -141,9 +144,10 @@ server_message([видимый_предмет, Item0, X0, Y0],
     item_name(Item0, Item),
     integer_field(X0, X),
     integer_field(Y0, Y).
-server_message([видимый_предмет, патроны, X0, Y0, Count0],
-               event(item, ammo, X, Y, Count)) :-
+server_message([видимый_предмет, Item0, X0, Y0, Count0],
+               event(item, Item, X, Y, Count)) :-
     !,
+    item_name(Item0, Item),
     integer_field(X0, X),
     integer_field(Y0, Y),
     integer_field(Count0, Count).
@@ -292,32 +296,49 @@ station_name(B, b) :-
 
 item_name(предохранитель, fuse).
 item_name(энергетическое_ядро, energy_core).
+item_name(ядро, energy_core).
 item_name(аптечка, medkit).
 item_name(патроны, ammo).
 item_name(пистолет, pistol).
 item_name(pistol, pistol).
+item_name(fuse, fuse).
+item_name(energy_core, energy_core).
+item_name(core, energy_core).
+item_name(medkit, medkit).
+item_name(ammo, ammo).
 item_name(винтовка, rifle).
+item_name(rifle, rifle).
 item_name(дробовик, shotgun).
+item_name(shotgun, shotgun).
 item_name(автомат, assault_rifle).
+item_name(smg, assault_rifle).
+item_name(assault_rifle, assault_rifle).
 
 weapon_name(пистолет, pistol).
+weapon_name(pistol, pistol).
 weapon_name(винтовка, rifle).
+weapon_name(rifle, rifle).
 weapon_name(дробовик, shotgun).
+weapon_name(shotgun, shotgun).
 weapon_name(автомат, assault_rifle).
+weapon_name(smg, assault_rifle).
+weapon_name(assault_rifle, assault_rifle).
 
-identifier(Codes, Id) :-
-    atom_field(Codes, Id),
+identifier(Value, Id) :-
+    atom_field(Value, Id),
     atom_codes(Id, IdCodes),
     IdCodes \= [],
     \+ memberchk(0'|, IdCodes),
     maplist(graph_identifier_code, IdCodes).
 
-atom_field(Codes, Atom) :-
-    atom_codes(Atom, Codes),
-    Atom \= ''.
+atom_field(Value, Atom) :-
+    atom(Value),
+    Value \= '',
+    Atom = Value.
 
-integer_field(Codes, Integer) :-
-    number_codes(Integer, Codes),
+integer_field(Value, Integer) :-
+    atom(Value),
+    atom_number(Value, Integer),
     integer(Integer).
 
 inventory_items(Item, 1, [Item]) :-
@@ -341,7 +362,7 @@ command_lines(attack_direction(Direction), [Line]) :-
     direction_name(Direction, Russian),
     format(string(Line), 'атакуй ~w', [Russian]).
 command_lines(pickup(Item0), [Line]) :-
-    item_command_name(Item0, Item),
+    pickup_item_command_name(Item0, Item),
     format(string(Line), 'подними ~w', [Item]).
 command_lines(transfer(Item0, Player0), [Line]) :-
     item_command_name(Item0, Item),
@@ -376,13 +397,18 @@ direction_name(west, запад).
 direction_name(east, восток).
 
 item_command_name(fuse, предохранитель).
-item_command_name(energy_core, энергетическое_ядро).
+item_command_name(energy_core, ядро).
 item_command_name(medkit, аптечка).
 item_command_name(ammo, патроны).
 item_command_name(pistol, пистолет).
 item_command_name(rifle, винтовка).
 item_command_name(shotgun, дробовик).
 item_command_name(assault_rifle, автомат).
+
+pickup_item_command_name(medkit, аптечку) :-
+    !.
+pickup_item_command_name(Item, Name) :-
+    item_command_name(Item, Name).
 
 safe_identifier(Value, Atom) :-
     (   atom(Value)

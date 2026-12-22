@@ -1,4 +1,5 @@
 (ns expedition.client
+  "Терминальный JLine-клиент: WASD, атаки стрелками и ввод чата."
   (:require [clojure.string :as str])
   (:import
    [java.io BufferedReader BufferedWriter IOException InputStreamReader OutputStreamWriter]
@@ -52,6 +53,7 @@
 
 (defn- display-server-line? [line]
   (not (or (str/starts-with? line "видимая_клетка|")
+           (str/starts-with? line "видимый_предмет|")
            (str/starts-with? line "событие|движение|")
            (= line "обзор|начало")
            (= line "обзор|конец"))))

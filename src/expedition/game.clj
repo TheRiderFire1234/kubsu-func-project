@@ -4,6 +4,7 @@
 ;; ==========================================
 ;; 1. ГЛОБАЛЬНОЕ СОСТОЯНИЕ (STM)
 ;; ==========================================
+;; Ref содержит авторитетное состояние мира; все изменения выполняются в dosync.
 (def game-state
   (ref {:map {}
         :players {}
@@ -56,13 +57,34 @@
     (str "видимая_клетка|" x "|" y "|стена|стена")
     (str "видимая_клетка|" x "|" y "|проходима|луг")))
 
+(defn- format-visible-entities [player-id]
+  (let [player (get-in @game-state [:players player-id])
+        px (:x player)
+        py (:y player)
+        visible? (fn [entity]
+                   (in-vision? px py (:x entity) (:y entity)))
+        enemies (for [[enemy-id enemy] (sort-by key (:enemies @game-state))
+                      :when (visible? enemy)]
+                  (str "видимый_враг|" enemy-id "|" (:x enemy) "|"
+                       (:y enemy) "|" (:hp enemy)))
+        items (for [item (:items @game-state)
+                    :when (visible? item)]
+                (str "видимый_предмет|" (:type item) "|" (:x item) "|"
+                     (:y item)
+                     (when (and (= "ammo" (:type item)) (:count item))
+                       (str "|" (:count item)))))]
+    (concat enemies items)))
+
 (defn format-vision [player-id]
   (let [player-pos (get-player-pos player-id)
         x (:x player-pos) y (:y player-pos)
         cells (for [dx (range -4 5) dy (range -4 5)
                     :when (and (<= 0 (+ x dx) 29) (<= 0 (+ y dy) 29) (in-vision? x y (+ x dx) (+ y dy)))]
-                (format-vision-cell (+ x dx) (+ y dy)))]
-    (str "обзор|начало\n" (clojure.string/join "\n" cells) "\nобзор|конец")))
+                (format-vision-cell (+ x dx) (+ y dy)))
+        visible-entities (format-visible-entities player-id)]
+    (str "обзор|начало\n"
+         (clojure.string/join "\n" (concat cells visible-entities))
+         "\nобзор|конец")))
 
 ;; ==========================================
 ;; 4. БОЙ, СМЕРТЬ И ИИ ВРАГОВ
@@ -441,6 +463,14 @@
                     ". Для подбора введи: "
                     (clojure.string/join ", " (map #(str "«" % "»") commands)))}))))
 
+(defn- vision-delivery? [line]
+  (or (= line "обзор|начало")
+      (= line "обзор|конец")
+      (str/starts-with? line "видимая_клетка|")
+      (str/starts-with? line "видимый_враг|")
+      (str/starts-with? line "видимый_предмет|")
+      (str/starts-with? line "видимый_игрок|")))
+
 ;; ==========================================
 ;; 5. ДВИЖЕНИЕ И ВЗАИМОДЕЙСТВИЕ
 ;; ==========================================
@@ -575,6 +605,8 @@
 (defn parse-command [raw-line] (str/trim raw-line))
 
 (defn handle-command [player-id raw-line]
+  ;; Действие и AI-шаг транзакционно раздельны; AI вызывается после любого
+  ;; обычного ввода, даже если его результат — отказ (чат обрабатывается выше).
   (let [cmd (parse-command raw-line)
         is-chatting? (get-in @game-state [:players player-id :is-chatting])
         is-game-over? (or (:game-over @game-state) (= (:mission-status @game-state) :completed))]
@@ -669,14 +701,23 @@
                 loot-alerts (when (and moved-successfully? (not player-dead?))
                               (if-let [alert (loot-alert-delivery player-id)] [alert]))
                 hint-deliveries (when (and progression-made? (not player-dead?))
-                                  [{:recipients [player-id]
-                                    :line (str "ответ|ок|Следующий шаг: "
-                                               (next-step-hint player-id))}])]
-            (if player-dead?
-              (update (handle-player-death player-id) :deliveries
-                      #(vec (concat enemy-deliveries proximity-alerts %)))
-              (update result :deliveries into
-                      (concat enemy-deliveries proximity-alerts loot-alerts hint-deliveries)))))))))
+                                  [{:recipients (get-all-players)
+                                    :line (str "чат|system|Система|Следующий шаг: "
+                                               (next-step-hint player-id))}])
+                result (if player-dead?
+                         (update (handle-player-death player-id) :deliveries
+                                 #(vec (concat enemy-deliveries proximity-alerts %)))
+                         (update result :deliveries into
+                                 (concat enemy-deliveries proximity-alerts
+                                         loot-alerts hint-deliveries)))
+                vision-lines (clojure.string/split-lines (format-vision player-id))
+                vision-deliveries (map (fn [line]
+                                         {:recipients [player-id] :line line})
+                                       vision-lines)
+                deliveries (remove #(vision-delivery? (:line %))
+                                   (:deliveries result))]
+            (assoc result :deliveries
+                   (vec (concat deliveries vision-deliveries)))))))))
 
 ;; ==========================================
 ;; 7. ЖИЗНЕННЫЙ ЦИКЛ ИГРОКА

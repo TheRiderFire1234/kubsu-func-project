@@ -26,10 +26,24 @@ test(parses_visible_cells_and_entities) :-
                       event(enemy, north_guard, 5, 6, 6)),
     parse_server_line("видимый_предмет|патроны|3|3|6",
                       event(item, ammo, 3, 3, 6)),
+    parse_server_line("видимый_предмет|ammo|3|3|6",
+                      event(item, ammo, 3, 3, 6)),
     parse_server_line("видимый_предмет|пистолет|3|3",
                       event(item, pistol, 3, 3)),
     parse_server_line("видимый_предмет|предохранитель|5|6",
                       event(item, fuse, 5, 6)).
+
+test(parses_game_internal_item_ids) :-
+    parse_server_line("видимый_предмет|ядро|15|19",
+                      event(item, energy_core, 15, 19)),
+    parse_server_line("событие|предмет_поднят|player1|fuse|5|6",
+                      event(pickup, player1, fuse, 5, 6)),
+    parse_server_line("событие|предмет_поднят|player1|core|15|19",
+                      event(pickup, player1, energy_core, 15, 19)),
+    parse_server_line("событие|предмет_выброшен|medkit|1|3|17",
+                      event(item_dropped, medkit, 1, 3, 17)),
+    parse_server_line("событие|оружие_поднято|player1|smg|2",
+                      event(weapon_equipped, player1, assault_rifle, 2)).
 
 test(parses_reply_chat_and_crlf) :-
     parse_server_line("ответ|ошибка|Игрок слишком далеко",
@@ -104,7 +118,10 @@ test(serializes_commands) :-
     serialize_command(move(east), ["d"]),
     serialize_command(attack(north_guard), ["ударь north_guard"]),
     serialize_command(attack_direction(east), ["атакуй восток"]),
+    serialize_command(pickup(energy_core), ["подними ядро"]),
+    serialize_command(pickup(medkit), ["подними аптечку"]),
     serialize_command(transfer(fuse, player2), ["передай предохранитель player2"]),
+    serialize_command(transfer(medkit, player2), ["передай аптечка player2"]),
     serialize_command(transfer_ammo(3, player2),
                       ["передай патроны 3 player2"]),
     serialize_command(transfer(ammo(3), player2),

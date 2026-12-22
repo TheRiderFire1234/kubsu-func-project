@@ -1,14 +1,17 @@
 (ns expedition.server
+  "TCP-транспорт: управление подключениями и доставка ответов игрового API."
+  (:require [clojure.java.io :as io])
   (:import
    [java.io ByteArrayOutputStream IOException]
    [java.net InetAddress ServerSocket Socket SocketException]
    [java.nio ByteBuffer]
    [java.nio.charset CodingErrorAction StandardCharsets]
    [java.util.concurrent LinkedBlockingQueue]
-   [java.util.concurrent ExecutorService Executors ThreadFactory]))
+   [java.util.concurrent ExecutorService Executors ThreadFactory TimeUnit]))
 
 (def default-port 7777)
 (def max-line-bytes 4096)
+(def default-bot-name "Лестрейд")
 
 (defonce ^:private server-state
   (atom nil))
@@ -316,6 +319,88 @@
            (and (not (.isClosed server-socket))
                 (.isBound server-socket)))))))
 
+(defn- swipl-executable
+  []
+  (or (not-empty (System/getenv "SWIPL_EXECUTABLE"))
+      (when-let [program-files (System/getenv "ProgramFiles")]
+        (let [installed (io/file program-files "swipl" "bin" "swipl.exe")]
+          (when (.isFile installed)
+            (.getAbsolutePath installed))))
+      "swipl"))
+
+(defn- start-auto-bot!
+  [port mode]
+  (let [strategy-file (io/file "bot_strategy.pl")]
+    (when-not (.isFile strategy-file)
+      (throw (ex-info "Cannot find bot_strategy.pl; start the server from the project root"
+                      {:path (.getAbsolutePath strategy-file)})))
+    (let [goal (format "start_autonomous_bot('127.0.0.1', %d, '%s', %s)"
+                       (long port)
+                       default-bot-name
+                       (name mode))
+          command [(swipl-executable)
+                   "-q"
+                   "-s" (.getAbsolutePath strategy-file)
+                   "-g" goal
+                   "-t" "halt"]
+          builder (ProcessBuilder. ^java.util.List command)]
+      (.inheritIO builder)
+      (try
+        (.start builder)
+        (catch IOException e
+          (throw (ex-info "Failed to start SWI-Prolog for the autonomous bot; install it or set SWIPL_EXECUTABLE"
+                          {:executable (first command)}
+                          e)))))))
+
+(defn- stop-auto-bot!
+  [^Process bot-process]
+  (when (and bot-process (.isAlive bot-process))
+    (.destroy bot-process)
+    (when-not (.waitFor bot-process 2 TimeUnit/SECONDS)
+      (.destroyForcibly bot-process)
+      (.waitFor bot-process)))
+  nil)
+
+(def ^:private server-usage
+  "Usage: expedition.server [port] [--bot [fast|slow]]")
+
+(defn parse-server-args
+  [args]
+  (let [args (vec args)
+        bot-indices (keep-indexed (fn [index arg]
+                                    (when (= "--bot" arg) index))
+                                  args)
+        bot-index (first bot-indices)
+        bot-enabled? (some? bot-index)
+        next-arg (when bot-enabled? (get args (inc bot-index)))
+        mode-arg (when (#{"fast" "slow"} next-arg) next-arg)
+        consumed-indices (cond-> #{}
+                           bot-enabled? (conj bot-index)
+                           mode-arg (conj (inc bot-index)))
+        remaining (keep-indexed (fn [index arg]
+                                  (when-not (contains? consumed-indices index)
+                                    arg))
+                                args)
+        port-args (remove #(.startsWith ^String % "--") remaining)
+        unknown-options (filter #(.startsWith ^String % "--") remaining)
+        invalid-mode? (and bot-enabled?
+                           next-arg
+                           (not mode-arg)
+                           (not (re-matches #"-?\d+" next-arg)))]
+    (when (or (> (count bot-indices) 1)
+              (> (count port-args) 1)
+              (seq unknown-options)
+              invalid-mode?)
+      (throw (ex-info server-usage {:args args})))
+    {:port (if-let [port-arg (first port-args)]
+             (try
+               (Long/parseLong port-arg)
+               (catch NumberFormatException e
+                 (throw (ex-info server-usage {:args args} e))))
+             default-port)
+     :bot-mode (when bot-enabled?
+                 (keyword (or mode-arg "fast")))}))
+
 (defn connection-count
   ([] (connection-count @server-state))
   ([server]
@@ -325,10 +410,27 @@
 
 (defn -main
   [& args]
-  (let [port (if (seq args) (Long/parseLong (first args)) default-port)]
-    (start-server port)
-    (println "Expedition TCP server listening on port" port)
-    (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. ^Runnable #(stop-server)))
-    (while (server-running?)
-      (Thread/sleep 1000))))
+  (let [{:keys [port bot-mode]} (parse-server-args args)
+        server (start-server port)
+        bot-process (atom nil)]
+    (try
+      (when bot-mode
+        (reset! bot-process (start-auto-bot! (:port server) bot-mode)))
+      (println "Expedition TCP server listening on port" (:port server))
+      (when bot-mode
+        (println "Autonomous Prolog bot starting as" default-bot-name
+                 "in" (name bot-mode) "mode"))
+      (.addShutdownHook
+       (Runtime/getRuntime)
+       (Thread. ^Runnable
+                (fn []
+                  (stop-auto-bot! @bot-process)
+                  (stop-server server))))
+      (while (server-running? server)
+        (when (and @bot-process (not (.isAlive ^Process @bot-process)))
+          (throw (ex-info "The autonomous bot process exited unexpectedly"
+                          {:exit-code (.exitValue ^Process @bot-process)})))
+        (Thread/sleep 1000))
+      (finally
+        (stop-auto-bot! @bot-process)
+        (stop-server server)))))

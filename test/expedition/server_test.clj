@@ -24,6 +24,21 @@
       (finally
         (server/stop-server instance)))))
 
+(deftest parses-bot-speed-options
+  (is (= {:port 7777 :bot-mode nil}
+         (server/parse-server-args [])))
+  (is (= {:port 7777 :bot-mode :fast}
+         (server/parse-server-args ["--bot"])))
+  (is (= {:port 7777 :bot-mode :fast}
+         (server/parse-server-args ["--bot" "fast"])))
+  (is (= {:port 7788 :bot-mode :slow}
+         (server/parse-server-args ["7788" "--bot" "slow"])))
+  (is (= {:port 7788 :bot-mode :slow}
+         (server/parse-server-args ["--bot" "slow" "7788"])))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                        #"Usage:"
+                        (server/parse-server-args ["--bot" "turbo"]))))
+
 (deftest accepts-and-closes-a-client
   (let [handler-called (promise)
         instance (server/start-server

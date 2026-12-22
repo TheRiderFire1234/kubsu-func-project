@@ -52,7 +52,9 @@
   (dosync
    (ref-set g/game-state initial-game-state)
    (alter g/game-state assoc-in [:players "p1"]
-          {:x 1 :y 1 :hp 10 :inventory [] :name "Игрок" :is-chatting false}))
+          {:x 1 :y 1 :hp 10 :inventory [] :name "Игрок" :is-chatting false})
+   (alter g/game-state assoc-in [:players "p2"]
+          {:x 2 :y 1 :hp 10 :inventory [] :name "Игрок 2" :is-chatting false}))
 
   (let [hint (g/next-step-hint "p1")
         result (g/handle-command "p1" "d")
@@ -64,10 +66,14 @@
 
   (dosync (alter g/game-state update-in [:players "p1"] merge {:x 3 :y 3}))
   (let [result (g/handle-command "p1" "подними пистолет")
-        pickup-hint (some #(when (re-find #"Следующий шаг:" (:line %)) (:line %))
-                          (:deliveries result))]
+        hint-delivery (some #(when (re-find #"^чат\|system\|Система\|Следующий шаг:" (:line %))
+                               %)
+                            (:deliveries result))
+        pickup-hint (:line hint-delivery)]
     (is (re-find #"патроны" pickup-hint))
-    (is (re-find #"\(3,3\)" pickup-hint))))
+    (is (re-find #"\(3,3\)" pickup-hint))
+    (is (= #{"p1" "p2"}
+           (set (:recipients hint-delivery))))))
 
 (deftest test-stepping-onto-loot-shows-pickup-command
   (reset-state!)
@@ -86,6 +92,23 @@
     (is (re-find #"аптечка" loot-line))
     (is (re-find #"подними патроны" loot-line))
     (is (re-find #"подними аптечку" loot-line))))
+
+(deftest test-vision-includes-visible-enemies-and-items
+  (reset-state!)
+  (dosync
+   (alter g/game-state update-in [:players "p1"] merge {:x 5 :y 5})
+   (alter g/game-state assoc :enemies
+          {"north_guard" {:x 5 :y 6 :hp 6 :dmg 1 :type "normal"}})
+   (alter g/game-state assoc :items
+          [{:type "ammo" :x 4 :y 5 :count 6}
+           {:type "medkit" :x 6 :y 5}
+           {:type "fuse" :x 20 :y 20}]))
+
+  (let [vision (g/format-vision "p1")]
+    (is (re-find #"видимый_враг\|north_guard\|5\|6\|6" vision))
+    (is (re-find #"видимый_предмет\|ammo\|4\|5\|6" vision))
+    (is (re-find #"видимый_предмет\|medkit\|6\|5" vision))
+    (is (not (re-find #"видимый_предмет\|fuse\|20\|20" vision)))))
 
 (deftest test-next-step-hint-follows-mission-objectives
   (dosync
