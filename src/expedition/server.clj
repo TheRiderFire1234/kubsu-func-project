@@ -13,6 +13,12 @@
 (def max-line-bytes 4096)
 (def default-bot-name "Лестрейд")
 
+(defn- println-utf8!
+  [line]
+  (let [bytes (.getBytes (str line "\n") StandardCharsets/UTF_8)]
+    (.write ^java.io.PrintStream System/out bytes 0 (alength bytes))
+    (.flush ^java.io.PrintStream System/out)))
+
 (defonce ^:private server-state
   (atom nil))
 
@@ -418,8 +424,8 @@
         (reset! bot-process (start-auto-bot! (:port server) bot-mode)))
       (println "Expedition TCP server listening on port" (:port server))
       (when bot-mode
-        (println "Autonomous Prolog bot starting as" default-bot-name
-                 "in" (name bot-mode) "mode"))
+        (println-utf8! (str "Autonomous Prolog bot starting as "
+                            default-bot-name " in " (name bot-mode) " mode")))
       (.addShutdownHook
        (Runtime/getRuntime)
        (Thread. ^Runnable

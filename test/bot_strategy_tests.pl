@@ -217,6 +217,28 @@ test(view_end_releases_the_single_action_latch,
     assertion(\+ user:action_in_flight),
     user:process_term(snapshot(end), false).
 
+test(bot_action_is_logged_and_sent,
+     [setup((user:reset_bot_state,
+             user:update_known_cell(1, 1, passable),
+             user:update_known_cell(2, 1, passable),
+             user:set_visible_item(pistol, 2, 1, 1),
+             retractall(user:bot_action_delay(_)),
+             assertz(user:bot_action_delay(0.0))))]) :-
+    new_memory_file(MemoryFile),
+    setup_call_cleanup(
+        open_memory_file(MemoryFile, write, Output),
+        with_output_to(
+            string(Log),
+            user:perform_next_action(bot_connection(none, none, Output))),
+        close(Output)),
+    setup_call_cleanup(
+        open_memory_file(MemoryFile, read, Input),
+        read_string(Input, _, Command),
+        close(Input)),
+    free_memory_file(MemoryFile),
+    assertion(Log == "[BOT] action -> move(east)\n"),
+    assertion(Command == "d\n").
+
 test(successful_station_activation_consumes_the_local_fuse,
      [setup((user:reset_bot_state,
              assertz(user:pending_bot_action(activate_fuse))))]) :-

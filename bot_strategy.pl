@@ -859,6 +859,7 @@ perform_next_action(Connection) :-
         sleep(Delay),
         assertz(action_in_flight),
         assertz(pending_bot_action(Action)),
+        format("[BOT] action -> ~q~n", [Action]),
         send_command(Connection, Action)
     ;   true
     ).
